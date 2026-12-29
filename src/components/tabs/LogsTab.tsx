@@ -5,16 +5,36 @@ import { Loader2, Search, Trash2 } from 'lucide-react';
 import { apiFetch, formatRelativeTime } from '@/lib/client-api';
 import type { LogRecord } from '@/lib/types';
 import { Modal } from '@/components/Modal';
+import { useToast } from '@/components/ToastProvider';
 
 interface LogsTabProps {
   appId: string;
   refreshSignal: number;
 }
 
+const ACTION_OPTIONS = [
+  'all',
+  'INIT',
+  'REGISTER',
+  'LOGIN',
+  'LICENSE_LOGIN',
+  'CHECK',
+  'VAR',
+  'SETVAR',
+  'GETVAR',
+  'FILE',
+  'WEBHOOK',
+  'CLIENT_LOG',
+  'BANNED',
+  'BLACKLISTED',
+];
+
 export function LogsTab({ appId, refreshSignal }: LogsTabProps) {
+  const toast = useToast();
   const [logs, setLogs] = useState<LogRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState<'all' | 'SUCCESS' | 'FAILED'>('all');
+  const [actionFilter, setActionFilter] = useState('all');
   const [search, setSearch] = useState('');
   const [clearModalOpen, setClearModalOpen] = useState(false);
   const [clearing, setClearing] = useState(false);
@@ -24,6 +44,7 @@ export function LogsTab({ appId, refreshSignal }: LogsTabProps) {
     try {
       const qs = new URLSearchParams();
       if (statusFilter !== 'all') qs.set('status', statusFilter);
+      if (actionFilter !== 'all') qs.set('action', actionFilter);
       if (search.trim()) qs.set('search', search.trim());
       const res = await apiFetch<{ success?: boolean; logs?: LogRecord[] }>(
         `/api/admin/apps/${encodeURIComponent(appId)}/logs?${qs.toString()}`
@@ -34,7 +55,7 @@ export function LogsTab({ appId, refreshSignal }: LogsTabProps) {
     } finally {
       setLoading(false);
     }
-  }, [appId, statusFilter, search]);
+  }, [appId, statusFilter, actionFilter, search]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -53,6 +74,9 @@ export function LogsTab({ appId, refreshSignal }: LogsTabProps) {
       if (res.ok) {
         setLogs([]);
         setClearModalOpen(false);
+        toast.success('API logs cleared.');
+      } else {
+        toast.error('Failed to clear logs.');
       }
     } finally {
       setClearing(false);
@@ -63,17 +87,29 @@ export function LogsTab({ appId, refreshSignal }: LogsTabProps) {
     <div className="space-y-4">
       <section className="xandip-glass rounded-2xl">
         <div className="flex flex-col gap-3 border-b border-zinc-800/80 p-4 lg:flex-row lg:items-center lg:justify-between">
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
             <div className="relative w-full sm:w-64">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
               <input
                 type="text"
-                placeholder="Search action, user, IP, or message..."
+                placeholder="Search user, HWID, IP, or message..."
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 py-1.5 pl-9 pr-3 text-xs text-zinc-100 placeholder-zinc-500 outline-none focus:border-emerald-500"
+                className="xandip-input w-full rounded-lg py-1.5 pl-9 pr-3 text-xs placeholder-zinc-500"
               />
             </div>
+
+            <select
+              value={actionFilter}
+              onChange={(e) => setActionFilter(e.target.value)}
+              className="xandip-input rounded-lg px-2.5 py-1.5 text-xs text-zinc-200"
+            >
+              {ACTION_OPTIONS.map((opt) => (
+                <option key={opt} value={opt}>
+                  {opt === 'all' ? 'All Actions' : opt}
+                </option>
+              ))}
+            </select>
 
             <div className="inline-flex rounded-lg border border-zinc-800 bg-zinc-950 p-0.5">
               {(['all', 'SUCCESS', 'FAILED'] as const).map((status) => (
@@ -136,9 +172,7 @@ export function LogsTab({ appId, refreshSignal }: LogsTabProps) {
                     <td className="px-4 py-2.5 font-mono text-[11px] font-medium text-zinc-200">
                       {log.action}
                     </td>
-                    <td className="px-4 py-2.5 font-mono text-zinc-300">
-                      {log.username || '—'}
-                    </td>
+                    <td className="px-4 py-2.5 font-mono text-zinc-300">{log.username || '—'}</td>
                     <td className="max-w-[140px] truncate px-4 py-2.5 font-mono text-zinc-400" title={log.device_id}>
                       {log.device_id || '—'}
                     </td>
@@ -174,7 +208,7 @@ export function LogsTab({ appId, refreshSignal }: LogsTabProps) {
         open={clearModalOpen}
         onClose={() => setClearModalOpen(false)}
         title="Clear Activity Logs"
-        description="This permanently deletes all recorded API logs for the selected application."
+        description="This permanently deletes all recorded client API logs for the selected application. Permanent Audit History records are NOT affected."
       >
         <div className="flex justify-end gap-2">
           <button

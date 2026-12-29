@@ -1,13 +1,16 @@
 import { z } from 'zod';
 import {
+  buildKeyAuthUserInfo,
   corsJson,
   corsOptionsResponse,
-  formatIsoOrNull,
   getClientIp,
   isExpiredDate,
   logApiEvent,
+  sendDiscordWebhookAsync,
+  upgradeOrCreateSession,
   validateClientApp,
 } from '@/lib/api-v1';
+import { computeExpiryFromDuration } from '@/lib/crypto';
 import { query } from '@/lib/db';
 import type { LicenseRecord, UserRecord } from '@/lib/types';
 
@@ -16,6 +19,7 @@ export const dynamic = 'force-dynamic';
 const licenseSchema = z.object({
   app_id: z.string().min(1).max(128),
   app_secret: z.string().min(1).max(255),
+  sessionid: z.string().max(128).optional().default(''),
   license_key: z.string().min(1).max(255),
   device_id: z.string().max(255).optional().default(''),
 });
@@ -39,7 +43,7 @@ export async function POST(request: Request) {
     return corsJson({ success: false, message: 'app_id, app_secret, and license_key are required' }, 400);
   }
 
-  const { app_id, app_secret, license_key, device_id } = parsed.data;
+  const { app_id, app_secret, sessionid, license_key, device_id } = parsed.data;
   const cleanKey = license_key.trim();
   const cleanDevice = device_id.trim();
 
@@ -48,20 +52,27 @@ export async function POST(request: Request) {
 
   const app = check.app;
 
-  if (app.hwid_lock && !cleanDevice) {
-    await logApiEvent({
-      app_id: app.app_id,
-      action: 'LICENSE_LOGIN',
-      username: cleanKey,
-      ip,
-      status: 'FAILED',
-      message: 'Device ID missing',
-    });
-    return corsJson({ success: false, message: 'Device ID / HWID is required' }, 400);
+  if (app.hwid_lock) {
+    const minLen = Math.max(1, Number(app.min_hwid_length || 4));
+    if (!cleanDevice || cleanDevice.length < minLen) {
+      await logApiEvent({
+        app_id: app.app_id,
+        action: 'LICENSE_LOGIN',
+        username: cleanKey,
+        device_id: cleanDevice,
+        ip,
+        status: 'FAILED',
+        message: `Device ID missing or shorter than ${minLen} chars`,
+      });
+      return corsJson(
+        { success: false, message: `Device ID / HWID is required (min ${minLen} characters)` },
+        400
+      );
+    }
   }
 
   const licRes = await query<LicenseRecord>(
-    `SELECT id, app_id, license_key, duration_days, is_used, used_by, is_banned
+    `SELECT id, app_id, license_key, subscription, duration_days, duration_unit, max_uses, used_count, is_used, used_by, is_banned, ban_reason
      FROM licenses
      WHERE app_id = $1 AND license_key = $2
      LIMIT 1`,
@@ -83,37 +94,52 @@ export async function POST(request: Request) {
 
   const license = licRes.rows[0];
   if (license.is_banned) {
+    const reason = license.ban_reason?.trim() || 'License key banned by administrator';
     await logApiEvent({
       app_id: app.app_id,
-      action: 'LICENSE_LOGIN',
+      action: 'BANNED',
       username: cleanKey,
       device_id: cleanDevice,
       ip,
       status: 'FAILED',
-      message: 'License key is banned',
+      message: `Banned license key: ${reason}`,
     });
-    return corsJson({ success: false, message: 'License key is banned' }, 403);
+    return corsJson({ success: false, code: 'KEY_BANNED', message: 'License key is banned', ban_reason: reason }, 403);
   }
 
-  if (!license.is_used) {
-    const expiresAt =
-      license.duration_days === 0
-        ? null
-        : new Date(Date.now() + license.duration_days * 24 * 60 * 60 * 1000).toISOString();
-
+  if (!license.is_used && license.used_count < Math.max(1, license.max_uses || 1)) {
+    const unit = license.duration_days === 0 ? 'lifetime' : (license.duration_unit || 'days');
+    const expiresAt = computeExpiryFromDuration(license.duration_days, unit);
     const boundDevice = app.hwid_lock ? cleanDevice : null;
 
     await query(
-      `UPDATE licenses SET is_used = true, used_by = $1 WHERE id = $2`,
+      `UPDATE licenses
+       SET used_count = used_count + 1,
+           is_used = CASE WHEN used_count + 1 >= max_uses THEN true ELSE is_used END,
+           used_by = CASE WHEN used_by IS NULL OR used_by = '' THEN $1 ELSE used_by END
+       WHERE id = $2`,
       [cleanKey, license.id]
     );
 
-    await query(
-      `INSERT INTO users (app_id, username, password_hash, license_key, device_id, expires_at, last_login)
-       VALUES ($1, $2, NULL, $3, $4, $5, NOW())
-       ON CONFLICT (app_id, username) DO UPDATE SET last_login = NOW(), device_id = COALESCE(users.device_id, EXCLUDED.device_id)`,
-      [app.app_id, cleanKey, cleanKey, boundDevice, expiresAt]
+    const userRes = await query<UserRecord>(
+      `INSERT INTO users (app_id, username, password_hash, subscription, license_key, device_id, ip, expires_at, last_login)
+       VALUES ($1, $2, NULL, $3, $4, $5, $6, $7, NOW())
+       ON CONFLICT (app_id, username) DO UPDATE
+         SET last_login = NOW(),
+             ip = EXCLUDED.ip,
+             device_id = COALESCE(users.device_id, EXCLUDED.device_id)
+       RETURNING id, app_id, username, subscription, license_key, device_id, ip, expires_at, is_banned, ban_reason, last_login, created_at`,
+      [app.app_id, cleanKey, license.subscription || 'default', cleanKey, boundDevice, ip, expiresAt]
     );
+
+    const user = userRes.rows[0];
+    const session = await upgradeOrCreateSession({
+      app,
+      existingSessionId: sessionid,
+      username: user.username,
+      device_id: cleanDevice,
+      ip,
+    });
 
     await logApiEvent({
       app_id: app.app_id,
@@ -123,26 +149,34 @@ export async function POST(request: Request) {
       ip,
       status: 'SUCCESS',
       message:
-        license.duration_days === 0
-          ? 'Key activated (Lifetime)'
-          : `Key activated (${license.duration_days}d)`,
+        unit === 'lifetime'
+          ? `Key activated (${user.subscription} · Lifetime)`
+          : `Key activated (${user.subscription} · ${license.duration_days} ${unit})`,
     });
 
+    sendDiscordWebhookAsync(app.discord_webhook, {
+      title: `${app.name} — License Activated`,
+      description: `Key \`${cleanKey}\` activated.`,
+      color: 0x10b981,
+      fields: [
+        { name: 'Subscription', value: user.subscription, inline: true },
+        { name: 'IP', value: ip, inline: true },
+      ],
+    });
+
+    const info = buildKeyAuthUserInfo(user, ip);
     return corsJson({
       success: true,
       message: 'License valid',
-      user: {
-        username: cleanKey,
-        expires_at: formatIsoOrNull(expiresAt),
-        is_lifetime: expiresAt === null,
-        device_id: boundDevice,
-      },
+      sessionid: session.session_id,
+      info,
+      user: info,
     });
   }
 
-  // Already used: look up linked user
+  // Subsequent login on existing key
   const userRes = await query<UserRecord>(
-    `SELECT id, app_id, username, license_key, device_id, expires_at, is_banned, ban_reason, last_login, created_at
+    `SELECT id, app_id, username, subscription, license_key, device_id, ip, expires_at, is_banned, ban_reason, last_login, created_at
      FROM users
      WHERE app_id = $1 AND license_key = $2
      LIMIT 1`,
@@ -150,15 +184,6 @@ export async function POST(request: Request) {
   );
 
   if (userRes.rows.length === 0) {
-    await logApiEvent({
-      app_id: app.app_id,
-      action: 'LICENSE_LOGIN',
-      username: cleanKey,
-      device_id: cleanDevice,
-      ip,
-      status: 'FAILED',
-      message: 'No user associated with this license key',
-    });
     return corsJson({ success: false, message: 'No user associated with this license key' }, 404);
   }
 
@@ -167,14 +192,14 @@ export async function POST(request: Request) {
     const reason = user.ban_reason?.trim() || 'Account banned by administrator';
     await logApiEvent({
       app_id: app.app_id,
-      action: 'LICENSE_LOGIN',
+      action: 'BANNED',
       username: user.username,
       device_id: cleanDevice,
       ip,
       status: 'FAILED',
-      message: `Banned: ${reason}`,
+      message: `Banned user login: ${reason}`,
     });
-    return corsJson({ success: false, message: 'Account banned', ban_reason: reason }, 403);
+    return corsJson({ success: false, code: 'BANNED', message: 'Account banned', ban_reason: reason }, 403);
   }
 
   if (isExpiredDate(user.expires_at)) {
@@ -187,15 +212,16 @@ export async function POST(request: Request) {
       status: 'FAILED',
       message: 'Subscription expired',
     });
-    return corsJson({ success: false, message: 'Subscription expired' }, 403);
+    return corsJson({ success: false, code: 'EXPIRED', message: 'Subscription expired' }, 403);
   }
 
   let effectiveDeviceId = user.device_id;
   if (app.hwid_lock) {
     if (!user.device_id) {
       effectiveDeviceId = cleanDevice;
-      await query(`UPDATE users SET device_id = $1, last_login = NOW() WHERE id = $2`, [
+      await query(`UPDATE users SET device_id = $1, ip = $2, last_login = NOW() WHERE id = $3`, [
         cleanDevice,
+        ip,
         user.id,
       ]);
     } else if (user.device_id !== cleanDevice) {
@@ -208,13 +234,21 @@ export async function POST(request: Request) {
         status: 'FAILED',
         message: 'Device ID / HWID mismatch',
       });
-      return corsJson({ success: false, message: 'Device ID / HWID mismatch' }, 403);
+      return corsJson({ success: false, code: 'HWID_MISMATCH', message: 'Device ID / HWID mismatch' }, 403);
     } else {
-      await query(`UPDATE users SET last_login = NOW() WHERE id = $1`, [user.id]);
+      await query(`UPDATE users SET ip = $1, last_login = NOW() WHERE id = $2`, [ip, user.id]);
     }
   } else {
-    await query(`UPDATE users SET last_login = NOW() WHERE id = $1`, [user.id]);
+    await query(`UPDATE users SET ip = $1, last_login = NOW() WHERE id = $2`, [ip, user.id]);
   }
+
+  const session = await upgradeOrCreateSession({
+    app,
+    existingSessionId: sessionid,
+    username: user.username,
+    device_id: cleanDevice || effectiveDeviceId || '',
+    ip,
+  });
 
   await logApiEvent({
     app_id: app.app_id,
@@ -226,14 +260,12 @@ export async function POST(request: Request) {
     message: 'License verified',
   });
 
+  const info = buildKeyAuthUserInfo({ ...user, device_id: effectiveDeviceId, ip }, ip);
   return corsJson({
     success: true,
     message: 'License valid',
-    user: {
-      username: user.username,
-      expires_at: formatIsoOrNull(user.expires_at),
-      is_lifetime: user.expires_at === null,
-      device_id: effectiveDeviceId,
-    },
+    sessionid: session.session_id,
+    info,
+    user: info,
   });
 }

@@ -273,7 +273,7 @@ export function LoginPortal() {
                   ) : (
                     <Database className="h-3.5 w-3.5 text-emerald-400" />
                   )}
-                  <span>Initialize Database</span>
+                  <span>Initialize / Migrate Database</span>
                 </button>
               </div>
 

@@ -12,6 +12,10 @@ import type { AppRecord } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
 
+const APP_SELECT_COLS = `id, name, platform, app_id, app_secret, version, download_url, is_active,
+  paused_message, hwid_lock, min_hwid_length, hash_check, app_hash,
+  discord_webhook, session_expiry_minutes, created_at`;
+
 const createAppSchema = z.object({
   name: z.string().min(2).max(120),
   platform: z.string().min(1).max(100).optional().default('Desktop & Android'),
@@ -26,7 +30,7 @@ export async function GET(request: NextRequest) {
   try {
     await ensureDbInitialized();
     const res = await query<AppRecord>(
-      `SELECT id, name, platform, app_id, app_secret, version, download_url, is_active, hwid_lock, created_at
+      `SELECT ${APP_SELECT_COLS}
        FROM apps
        ORDER BY created_at DESC`
     );
@@ -67,8 +71,16 @@ export async function POST(request: NextRequest) {
     const res = await query<AppRecord>(
       `INSERT INTO apps (name, platform, app_id, app_secret, version, download_url, is_active, hwid_lock)
        VALUES ($1, $2, $3, $4, $5, '', true, $6)
-       RETURNING id, name, platform, app_id, app_secret, version, download_url, is_active, hwid_lock, created_at`,
+       RETURNING ${APP_SELECT_COLS}`,
       [name.trim(), platform.trim(), appId, appSecret, version.trim(), hwid_lock]
+    );
+
+    // Seed default subscription tier for the newly created app
+    await query(
+      `INSERT INTO subscriptions (app_id, name, level)
+       VALUES ($1, 'default', 1)
+       ON CONFLICT (app_id, name) DO NOTHING`,
+      [appId]
     );
 
     return NextResponse.json({ success: true, app: res.rows[0] }, { status: 201 });

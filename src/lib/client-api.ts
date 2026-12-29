@@ -41,7 +41,10 @@ export function formatRelativeTime(iso: string | null): string {
   return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
-export function formatExpiryStatus(expiresAt: string | null, isBanned: boolean): {
+export function formatExpiryStatus(
+  expiresAt: string | null,
+  isBanned: boolean
+): {
   label: string;
   tone: 'emerald' | 'amber' | 'rose' | 'zinc';
 } {
@@ -51,23 +54,40 @@ export function formatExpiryStatus(expiresAt: string | null, isBanned: boolean):
   const diffMs = new Date(expiresAt).getTime() - Date.now();
   if (diffMs <= 0) return { label: 'Expired', tone: 'rose' };
 
-  const days = Math.floor(diffMs / (1000 * 60 * 60 * 24));
-  const hours = Math.floor((diffMs % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60));
+  const totalMinutes = Math.floor(diffMs / (1000 * 60));
+  const days = Math.floor(totalMinutes / (60 * 24));
+  const hours = Math.floor((totalMinutes % (60 * 24)) / 60);
+  const mins = totalMinutes % 60;
 
-  if (days > 30) {
-    return { label: `${days}d left`, tone: 'emerald' };
-  }
-  if (days >= 1) {
-    return { label: `${days}d ${hours}h left`, tone: days <= 3 ? 'amber' : 'emerald' };
-  }
-  return { label: `${Math.max(1, hours)}h left`, tone: 'amber' };
+  if (days > 30) return { label: `${days}d left`, tone: 'emerald' };
+  if (days >= 1) return { label: `${days}d ${hours}h left`, tone: days <= 3 ? 'amber' : 'emerald' };
+  if (hours >= 1) return { label: `${hours}h ${mins}m left`, tone: 'amber' };
+  return { label: `${Math.max(1, mins)}m left`, tone: 'amber' };
 }
 
-export function formatDurationLabel(days: number): string {
-  if (days === 0) return 'Lifetime';
-  if (days === 1) return '1 Day';
-  if (days === 7) return '7 Days';
-  if (days === 30) return '30 Days';
-  if (days === 365) return '365 Days';
-  return `${days} Days`;
+export function formatDurationLabel(amount: number, unit = 'days'): string {
+  if (unit === 'lifetime' || amount === 0) return 'Lifetime';
+  if (unit === 'minutes') return amount === 1 ? '1 Minute' : `${amount} Minutes`;
+  if (unit === 'hours') return amount === 1 ? '1 Hour' : `${amount} Hours`;
+  return amount === 1 ? '1 Day' : `${amount} Days`;
+}
+
+export function downloadTextFile(filename: string, content: string, mime = 'text/plain;charset=utf-8') {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+export function csvEscape(value: unknown): string {
+  const s = String(value ?? '');
+  if (s.includes(',') || s.includes('"') || s.includes('\n')) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
 }

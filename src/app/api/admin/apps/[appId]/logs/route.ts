@@ -19,6 +19,7 @@ export async function GET(
 
   const { appId } = await context.params;
   const statusFilter = request.nextUrl.searchParams.get('status') ?? 'all';
+  const actionFilter = request.nextUrl.searchParams.get('action') ?? 'all';
   const search = request.nextUrl.searchParams.get('search')?.trim() ?? '';
 
   try {
@@ -33,9 +34,15 @@ export async function GET(
       idx++;
     }
 
+    if (actionFilter && actionFilter !== 'all') {
+      conditions.push(`action = $${idx}`);
+      params.push(actionFilter.toUpperCase());
+      idx++;
+    }
+
     if (search) {
       conditions.push(
-        `(LOWER(username) LIKE $${idx} OR LOWER(action) LIKE $${idx} OR LOWER(message) LIKE $${idx} OR LOWER(ip) LIKE $${idx})`
+        `(LOWER(username) LIKE $${idx} OR LOWER(action) LIKE $${idx} OR LOWER(message) LIKE $${idx} OR LOWER(ip) LIKE $${idx} OR LOWER(device_id) LIKE $${idx})`
       );
       params.push(`%${search.toLowerCase()}%`);
       idx++;
@@ -46,7 +53,7 @@ export async function GET(
        FROM logs
        WHERE ${conditions.join(' AND ')}
        ORDER BY created_at DESC
-       LIMIT 200`,
+       LIMIT 250`,
       params
     );
 

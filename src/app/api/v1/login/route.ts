@@ -1,12 +1,14 @@
 import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 import {
+  buildKeyAuthUserInfo,
   corsJson,
   corsOptionsResponse,
-  formatIsoOrNull,
   getClientIp,
   isExpiredDate,
   logApiEvent,
+  sendDiscordWebhookAsync,
+  upgradeOrCreateSession,
   validateClientApp,
 } from '@/lib/api-v1';
 import { query } from '@/lib/db';
@@ -17,6 +19,7 @@ export const dynamic = 'force-dynamic';
 const loginSchema = z.object({
   app_id: z.string().min(1).max(128),
   app_secret: z.string().min(1).max(255),
+  sessionid: z.string().max(128).optional().default(''),
   username: z.string().min(1).max(64),
   password: z.string().min(1).max(128),
   device_id: z.string().max(255).optional().default(''),
@@ -42,10 +45,13 @@ export async function POST(request: Request) {
 
   const parsed = loginSchema.safeParse(body);
   if (!parsed.success) {
-    return corsJson({ success: false, message: 'app_id, app_secret, username, and password are required' }, 400);
+    return corsJson(
+      { success: false, message: 'app_id, app_secret, username, and password are required' },
+      400
+    );
   }
 
-  const { app_id, app_secret, username, password, device_id } = parsed.data;
+  const { app_id, app_secret, sessionid, username, password, device_id } = parsed.data;
   const cleanUser = username.trim();
   const cleanDevice = device_id.trim();
 
@@ -55,7 +61,7 @@ export async function POST(request: Request) {
   const app = check.app;
 
   const userRes = await query<DbUserWithPassword>(
-    `SELECT id, app_id, username, password_hash, license_key, device_id, expires_at, is_banned, ban_reason, last_login, created_at
+    `SELECT id, app_id, username, password_hash, subscription, license_key, device_id, ip, expires_at, is_banned, ban_reason, last_login, created_at
      FROM users
      WHERE app_id = $1 AND username = $2
      LIMIT 1`,
@@ -107,14 +113,14 @@ export async function POST(request: Request) {
     const reason = user.ban_reason?.trim() || 'Account banned by administrator';
     await logApiEvent({
       app_id: app.app_id,
-      action: 'LOGIN',
+      action: 'BANNED',
       username: cleanUser,
       device_id: cleanDevice,
       ip,
       status: 'FAILED',
-      message: `Banned: ${reason}`,
+      message: `Banned user login: ${reason}`,
     });
-    return corsJson({ success: false, message: 'Account banned', ban_reason: reason }, 403);
+    return corsJson({ success: false, code: 'BANNED', message: 'Account banned', ban_reason: reason }, 403);
   }
 
   if (isExpiredDate(user.expires_at)) {
@@ -127,27 +133,33 @@ export async function POST(request: Request) {
       status: 'FAILED',
       message: 'Subscription expired',
     });
-    return corsJson({ success: false, message: 'Subscription expired' }, 403);
+    return corsJson({ success: false, code: 'EXPIRED', message: 'Subscription expired' }, 403);
   }
 
   let effectiveDeviceId = user.device_id;
   if (app.hwid_lock) {
-    if (!cleanDevice) {
+    const minLen = Math.max(1, Number(app.min_hwid_length || 4));
+    if (!cleanDevice || cleanDevice.length < minLen) {
       await logApiEvent({
         app_id: app.app_id,
         action: 'LOGIN',
         username: cleanUser,
+        device_id: cleanDevice,
         ip,
         status: 'FAILED',
-        message: 'Device ID missing',
+        message: `Device ID missing or shorter than ${minLen} chars`,
       });
-      return corsJson({ success: false, message: 'Device ID / HWID is required' }, 400);
+      return corsJson(
+        { success: false, message: `Device ID / HWID is required (min ${minLen} characters)` },
+        400
+      );
     }
 
     if (!user.device_id) {
       effectiveDeviceId = cleanDevice;
-      await query(`UPDATE users SET device_id = $1, last_login = NOW() WHERE id = $2`, [
+      await query(`UPDATE users SET device_id = $1, ip = $2, last_login = NOW() WHERE id = $3`, [
         cleanDevice,
+        ip,
         user.id,
       ]);
     } else if (user.device_id !== cleanDevice) {
@@ -160,13 +172,21 @@ export async function POST(request: Request) {
         status: 'FAILED',
         message: 'Device ID / HWID mismatch',
       });
-      return corsJson({ success: false, message: 'Device ID / HWID mismatch' }, 403);
+      return corsJson({ success: false, code: 'HWID_MISMATCH', message: 'Device ID / HWID mismatch' }, 403);
     } else {
-      await query(`UPDATE users SET last_login = NOW() WHERE id = $1`, [user.id]);
+      await query(`UPDATE users SET ip = $1, last_login = NOW() WHERE id = $2`, [ip, user.id]);
     }
   } else {
-    await query(`UPDATE users SET last_login = NOW() WHERE id = $1`, [user.id]);
+    await query(`UPDATE users SET ip = $1, last_login = NOW() WHERE id = $2`, [ip, user.id]);
   }
+
+  const session = await upgradeOrCreateSession({
+    app,
+    existingSessionId: sessionid,
+    username: user.username,
+    device_id: cleanDevice || effectiveDeviceId || '',
+    ip,
+  });
 
   await logApiEvent({
     app_id: app.app_id,
@@ -178,14 +198,22 @@ export async function POST(request: Request) {
     message: 'Login successful',
   });
 
+  sendDiscordWebhookAsync(app.discord_webhook, {
+    title: `${app.name} — User Login`,
+    description: `**${user.username}** signed in.`,
+    color: 0x6366f1,
+    fields: [
+      { name: 'Subscription', value: user.subscription || 'default', inline: true },
+      { name: 'IP', value: ip, inline: true },
+    ],
+  });
+
+  const info = buildKeyAuthUserInfo({ ...user, device_id: effectiveDeviceId, ip }, ip);
   return corsJson({
     success: true,
     message: 'Login successful',
-    user: {
-      username: user.username,
-      expires_at: formatIsoOrNull(user.expires_at),
-      is_lifetime: user.expires_at === null,
-      device_id: effectiveDeviceId,
-    },
+    sessionid: session.session_id,
+    info,
+    user: info,
   });
 }

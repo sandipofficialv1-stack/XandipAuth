@@ -2,10 +2,14 @@
 
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
+  Activity,
   AlertTriangle,
   Code2,
   Database,
+  FolderDown,
+  History,
   KeyRound,
+  Layers,
   LayoutDashboard,
   Loader2,
   LogOut,
@@ -13,8 +17,11 @@ import {
   Plus,
   RefreshCw,
   ScrollText,
+  ShieldBan,
   ShieldCheck,
   Users,
+  Variable,
+  Webhook,
   X,
 } from 'lucide-react';
 import { apiFetch } from '@/lib/client-api';
@@ -22,13 +29,33 @@ import type { AppRecord, AppStats, SecurityWarning } from '@/lib/types';
 import { BrandMark } from '@/components/BrandMark';
 import { CyberBackdrop } from '@/components/CyberBackdrop';
 import { Modal } from '@/components/Modal';
+import { ToastProvider, useToast } from '@/components/ToastProvider';
 import { OverviewTab } from '@/components/tabs/OverviewTab';
 import { LicensesTab } from '@/components/tabs/LicensesTab';
 import { UsersTab } from '@/components/tabs/UsersTab';
+import { SubscriptionsTab } from '@/components/tabs/SubscriptionsTab';
+import { VariablesTab } from '@/components/tabs/VariablesTab';
+import { FilesTab } from '@/components/tabs/FilesTab';
+import { WebhooksTab } from '@/components/tabs/WebhooksTab';
+import { BlacklistTab } from '@/components/tabs/BlacklistTab';
+import { SessionsTab } from '@/components/tabs/SessionsTab';
 import { LogsTab } from '@/components/tabs/LogsTab';
+import { AuditLogsTab } from '@/components/tabs/AuditLogsTab';
 import { IntegrationTab } from '@/components/tabs/IntegrationTab';
 
-type TabId = 'overview' | 'licenses' | 'users' | 'logs' | 'integration';
+type TabId =
+  | 'overview'
+  | 'licenses'
+  | 'users'
+  | 'subscriptions'
+  | 'variables'
+  | 'files'
+  | 'webhooks'
+  | 'blacklist'
+  | 'sessions'
+  | 'logs'
+  | 'audit'
+  | 'integration';
 
 interface ActivityPoint {
   day: string;
@@ -41,15 +68,51 @@ interface DashboardShellProps {
   initialDbConfigured: boolean;
 }
 
-const TABS: { id: TabId; label: string; icon: typeof LayoutDashboard }[] = [
-  { id: 'overview', label: 'Overview & Settings', icon: LayoutDashboard },
-  { id: 'licenses', label: 'Licenses', icon: KeyRound },
-  { id: 'users', label: 'Users', icon: Users },
-  { id: 'logs', label: 'Logs', icon: ScrollText },
-  { id: 'integration', label: 'Integration', icon: Code2 },
+const NAV_GROUPS: {
+  title: string;
+  items: { id: TabId; label: string; icon: typeof LayoutDashboard }[];
+}[] = [
+  {
+    title: 'Core',
+    items: [
+      { id: 'overview', label: 'Overview & Settings', icon: LayoutDashboard },
+      { id: 'licenses', label: 'Licenses', icon: KeyRound },
+      { id: 'users', label: 'Users', icon: Users },
+      { id: 'subscriptions', label: 'Subscriptions', icon: Layers },
+    ],
+  },
+  {
+    title: 'Cloud & Security',
+    items: [
+      { id: 'variables', label: 'Variables', icon: Variable },
+      { id: 'files', label: 'Files', icon: FolderDown },
+      { id: 'webhooks', label: 'Webhooks', icon: Webhook },
+      { id: 'blacklist', label: 'Blacklist', icon: ShieldBan },
+      { id: 'sessions', label: 'Sessions', icon: Activity },
+    ],
+  },
+  {
+    title: 'Observability',
+    items: [
+      { id: 'logs', label: 'API Logs', icon: ScrollText },
+      { id: 'audit', label: 'Audit History', icon: History },
+      { id: 'integration', label: 'SDK & API Tester', icon: Code2 },
+    ],
+  },
 ];
 
-export function DashboardShell({ username, warnings, initialDbConfigured }: DashboardShellProps) {
+const ALL_TABS = NAV_GROUPS.flatMap((g) => g.items);
+
+export function DashboardShell(props: DashboardShellProps) {
+  return (
+    <ToastProvider>
+      <DashboardInner {...props} />
+    </ToastProvider>
+  );
+}
+
+function DashboardInner({ username, warnings, initialDbConfigured }: DashboardShellProps) {
+  const toast = useToast();
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
   const [dbReady, setDbReady] = useState(initialDbConfigured);
@@ -155,14 +218,18 @@ export function DashboardShell({ username, warnings, initialDbConfigured }: Dash
     setInitializingDb(true);
     setDbError('');
     try {
-      const res = await apiFetch<{ success?: boolean; message?: string }>('/api/setup', {
-        method: 'POST',
-      });
+      const res = await apiFetch<{ success?: boolean; message?: string; tables?: string[] }>(
+        '/api/setup',
+        { method: 'POST' }
+      );
       if (res.ok && res.data.success) {
         setDbReady(true);
+        toast.success(`Database schema verified (${res.data.tables?.length ?? 12} tables).`);
         await loadApps();
       } else {
-        setDbError(res.data.message || 'Database initialization failed.');
+        const msg = res.data.message || 'Database initialization failed.';
+        setDbError(msg);
+        toast.error(msg);
       }
     } finally {
       setInitializingDb(false);
@@ -202,6 +269,7 @@ export function DashboardShell({ username, warnings, initialDbConfigured }: Dash
       setNewPlatform('Desktop & Android');
       setNewHwidLock(true);
       setSidebarOpen(false);
+      toast.success(`Application "${created.name}" created.`);
     } finally {
       setCreating(false);
     }
@@ -237,10 +305,10 @@ export function DashboardShell({ username, warnings, initialDbConfigured }: Dash
   if (warnings.usingDefaultPassword) warningParts.push('ADMIN_PASSWORD');
   if (warnings.usingDefaultJwtSecret) warningParts.push('JWT_SECRET');
 
-  const activeTabLabel = TABS.find((t) => t.id === activeTab)?.label ?? 'Overview';
+  const activeTabLabel = ALL_TABS.find((t) => t.id === activeTab)?.label ?? 'Overview';
 
   const sidebarContent = (
-    <div className="flex h-full flex-col bg-[#080b11]/88 backdrop-blur-2xl">
+    <div className="flex h-full flex-col bg-[#080b11]/90 backdrop-blur-2xl">
       {/* Brand */}
       <div className="flex h-16 shrink-0 items-center justify-between border-b border-zinc-800/70 px-4">
         <BrandMark size="sm" />
@@ -254,9 +322,9 @@ export function DashboardShell({ username, warnings, initialDbConfigured }: Dash
         </button>
       </div>
 
-      {/* Multi-App Selector */}
+      {/* Multi-App Selector + Grouped Nav */}
       <div className="flex-1 overflow-y-auto px-3 py-4">
-        <div className="mb-2.5 flex items-center justify-between px-1">
+        <div className="mb-2 flex items-center justify-between px-1">
           <span className="text-[11px] font-semibold text-zinc-400">Applications</span>
           <button
             type="button"
@@ -268,12 +336,12 @@ export function DashboardShell({ username, warnings, initialDbConfigured }: Dash
             className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-emerald-400 transition-all hover:bg-emerald-500/10 disabled:opacity-40 whitespace-nowrap"
           >
             <Plus className="h-3 w-3" />
-            <span>New App</span>
+            <span>New</span>
           </button>
         </div>
 
-        {apps.length > 5 ? (
-          <div className="mb-2.5 px-1">
+        {apps.length > 4 ? (
+          <div className="mb-2 px-1">
             <input
               type="text"
               placeholder="Filter apps..."
@@ -284,14 +352,13 @@ export function DashboardShell({ username, warnings, initialDbConfigured }: Dash
           </div>
         ) : null}
 
-        <div className="space-y-1.5">
+        <div className="space-y-1">
           {appsLoading ? (
-            <div className="space-y-2 px-1">
-              <div className="h-12 animate-pulse rounded-lg bg-zinc-900/80" />
-              <div className="h-12 animate-pulse rounded-lg bg-zinc-900/60" />
+            <div className="space-y-1.5 px-1">
+              <div className="h-11 animate-pulse rounded-lg bg-zinc-900/80" />
             </div>
           ) : filteredApps.length === 0 ? (
-            <div className="rounded-lg border border-dashed border-zinc-800 bg-zinc-900/30 px-3 py-4 text-center text-xs text-zinc-500">
+            <div className="rounded-lg border border-dashed border-zinc-800 bg-zinc-900/30 px-3 py-3 text-center text-xs text-zinc-500">
               {dbReady ? 'No applications yet.' : 'Connect PostgreSQL first.'}
             </div>
           ) : (
@@ -305,21 +372,19 @@ export function DashboardShell({ username, warnings, initialDbConfigured }: Dash
                     setSelectedAppId(appItem.app_id);
                     setSidebarOpen(false);
                   }}
-                  className={`group w-full rounded-xl px-3 py-2.5 text-left transition-all duration-200 ${
+                  className={`group w-full rounded-xl px-3 py-2 text-left transition-all duration-200 ${
                     selected
-                      ? 'border border-emerald-500/30 bg-gradient-to-r from-emerald-500/12 via-zinc-900/90 to-zinc-900/70 text-zinc-50 shadow-[0_6px_20px_-14px_rgba(16,185,129,0.5)]'
+                      ? 'border border-emerald-500/30 bg-gradient-to-r from-emerald-500/12 via-zinc-900/90 to-zinc-900/70 text-zinc-50'
                       : 'border border-transparent text-zinc-400 hover:border-zinc-800/80 hover:bg-zinc-900/65 hover:text-zinc-100'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="truncate text-xs font-medium">{appItem.name}</span>
                     {!appItem.is_active ? (
-                      <span className="shrink-0 text-[10px] font-medium text-amber-400">
-                        Paused
-                      </span>
+                      <span className="shrink-0 text-[10px] font-medium text-amber-400">Paused</span>
                     ) : null}
                   </div>
-                  <div className="mt-0.5 truncate text-[11px] text-zinc-500 tabular-nums transition-colors group-hover:text-zinc-400">
+                  <div className="mt-0.5 truncate text-[11px] text-zinc-500 tabular-nums">
                     {appItem.platform} · v{appItem.version}
                   </div>
                 </button>
@@ -328,45 +393,65 @@ export function DashboardShell({ username, warnings, initialDbConfigured }: Dash
           )}
         </div>
 
-        {/* Workspace Navigation Tabs */}
+        {/* Grouped Workspace Navigation */}
         {selectedApp ? (
-          <div className="mt-6 border-t border-zinc-800/70 pt-5">
-            <div className="mb-2.5 px-1 text-[11px] font-semibold text-zinc-400">Workspace</div>
-            <nav className="space-y-1" aria-label="Workspace sections">
-              {TABS.map((tab) => {
-                const Icon = tab.icon;
-                const active = activeTab === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => {
-                      setActiveTab(tab.id);
-                      setSidebarOpen(false);
-                    }}
-                    className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium transition-all duration-200 whitespace-nowrap ${
-                      active
-                        ? 'border border-emerald-500/25 bg-emerald-500/12 text-emerald-300 shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]'
-                        : 'border border-transparent text-zinc-400 hover:translate-x-0.5 hover:bg-zinc-900/70 hover:text-zinc-100'
-                    }`}
-                  >
-                    <Icon
-                      className={`h-4 w-4 shrink-0 transition-colors ${
-                        active ? 'text-emerald-400' : 'text-zinc-500'
-                      }`}
-                    />
-                    <span className="truncate">{tab.label}</span>
-                  </button>
-                );
-              })}
-            </nav>
+          <div className="mt-5 space-y-4 border-t border-zinc-800/70 pt-4">
+            {NAV_GROUPS.map((group) => (
+              <div key={group.title}>
+                <div className="mb-1.5 px-2 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                  {group.title}
+                </div>
+                <nav className="space-y-0.5" aria-label={group.title}>
+                  {group.items.map((tab) => {
+                    const Icon = tab.icon;
+                    const active = activeTab === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => {
+                          setActiveTab(tab.id);
+                          setSidebarOpen(false);
+                        }}
+                        className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-all duration-150 whitespace-nowrap ${
+                          active
+                            ? 'border border-emerald-500/25 bg-emerald-500/12 text-emerald-300'
+                            : 'border border-transparent text-zinc-400 hover:bg-zinc-900/70 hover:text-zinc-100'
+                        }`}
+                      >
+                        <Icon
+                          className={`h-3.5 w-3.5 shrink-0 ${
+                            active ? 'text-emerald-400' : 'text-zinc-500'
+                          }`}
+                        />
+                        <span className="truncate">{tab.label}</span>
+                      </button>
+                    );
+                  })}
+                </nav>
+              </div>
+            ))}
           </div>
         ) : null}
       </div>
 
       {/* Admin Footer */}
-      <div className="shrink-0 border-t border-zinc-800/70 p-3">
-        <div className="flex items-center justify-between gap-2 rounded-xl border border-zinc-800/70 bg-zinc-900/60 px-3 py-2.5">
+      <div className="shrink-0 space-y-2 border-t border-zinc-800/70 p-3">
+        <button
+          type="button"
+          disabled={initializingDb}
+          onClick={handleInitializeDb}
+          className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-zinc-800/80 bg-zinc-900/60 px-2.5 py-1.5 text-[11px] font-medium text-zinc-300 transition-colors hover:border-emerald-500/35 hover:text-emerald-300 disabled:opacity-50"
+        >
+          {initializingDb ? (
+            <Loader2 className="h-3 w-3 animate-spin text-emerald-400" />
+          ) : (
+            <Database className="h-3 w-3 text-emerald-400" />
+          )}
+          <span>Migrate / Verify DB</span>
+        </button>
+
+        <div className="flex items-center justify-between gap-2 rounded-xl border border-zinc-800/70 bg-zinc-900/60 px-3 py-2">
           <div className="min-w-0">
             <p className="truncate text-xs font-medium text-zinc-100">{username}</p>
             <p className="text-[10px] text-zinc-500">Administrator</p>
@@ -408,7 +493,6 @@ export function DashboardShell({ username, warnings, initialDbConfigured }: Dash
 
       {/* Main Content Area */}
       <div className="relative z-10 flex min-w-0 flex-1 flex-col lg:pl-64">
-        {/* Top Bar Contract */}
         <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-4 border-b border-zinc-800/70 bg-[#080b11]/75 px-4 backdrop-blur-xl sm:px-6 lg:px-8">
           <div className="flex min-w-0 items-center gap-3">
             <button
@@ -444,7 +528,9 @@ export function DashboardShell({ username, warnings, initialDbConfigured }: Dash
                 onClick={() => setRefreshSignal((n) => n + 1)}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800/80 bg-zinc-900/80 px-3 py-1.5 text-xs font-medium text-zinc-300 transition-all hover:border-zinc-700 hover:bg-zinc-800 hover:text-zinc-100 whitespace-nowrap shrink-0"
               >
-                <RefreshCw className={`h-3.5 w-3.5 ${statsLoading ? 'animate-spin text-emerald-400' : ''}`} />
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${statsLoading ? 'animate-spin text-emerald-400' : ''}`}
+                />
                 <span className="hidden sm:inline">Refresh</span>
               </button>
             ) : null}
@@ -464,7 +550,7 @@ export function DashboardShell({ username, warnings, initialDbConfigured }: Dash
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-[1280px] flex-1 space-y-6 px-4 py-6 sm:px-6 lg:px-8">
+        <main className="mx-auto w-full max-w-[1320px] flex-1 space-y-6 px-4 py-6 sm:px-6 lg:px-8">
           {/* Default Credentials Warning Banner */}
           {warnings.hasWarning ? (
             <div className="animate-slide-down flex items-start gap-3 rounded-xl border border-amber-500/30 bg-amber-950/25 px-4 py-3 text-xs text-amber-200 backdrop-blur-md">
@@ -485,7 +571,6 @@ export function DashboardShell({ username, warnings, initialDbConfigured }: Dash
             </div>
           ) : null}
 
-          {/* Database Setup / Connection Notice */}
           {!dbReady || dbError ? (
             <div className="xandip-glass animate-slide-up rounded-2xl p-10 text-center">
               <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl border border-zinc-700/70 bg-zinc-900/90">
@@ -496,7 +581,7 @@ export function DashboardShell({ username, warnings, initialDbConfigured }: Dash
               </h2>
               <p className="mx-auto mt-2 max-w-lg text-xs leading-relaxed text-zinc-400">
                 {dbError ||
-                  'Set the DATABASE_URL environment variable to your Neon, Supabase, or Vercel Postgres database, then initialize the schema.'}
+                  'Set the DATABASE_URL environment variable to your Neon, Supabase, or Vercel Postgres database, then initialize or migrate the schema.'}
               </p>
               <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
                 <button
@@ -510,7 +595,7 @@ export function DashboardShell({ username, warnings, initialDbConfigured }: Dash
                   ) : (
                     <Database className="h-3.5 w-3.5" />
                   )}
-                  <span>Initialize Database</span>
+                  <span>Initialize / Migrate Database</span>
                 </button>
                 <button
                   type="button"
@@ -523,17 +608,16 @@ export function DashboardShell({ username, warnings, initialDbConfigured }: Dash
               </div>
             </div>
           ) : !appsLoading && apps.length === 0 ? (
-            /* Empty Workspace State */
             <div className="xandip-glass animate-slide-up rounded-2xl p-12 text-center">
-              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/10 shadow-[0_0_24px_-6px_rgba(16,185,129,0.5)]">
+              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/10">
                 <ShieldCheck className="h-6 w-6 text-emerald-400" />
               </div>
               <h2 className="mt-5 text-lg font-semibold text-zinc-50">
                 Create your first application
               </h2>
               <p className="mx-auto mt-2 max-w-md text-xs leading-relaxed text-zinc-400">
-                Each application gets isolated credentials, version enforcement, hardware ID lock
-                settings, license keys, users, and XandipAuth SDK snippets.
+                Each application gets isolated credentials, subscriptions, cloud variables, files,
+                webhooks, blacklists, sessions, audit history, and multi-language SDK snippets.
               </p>
               <button
                 type="button"
@@ -577,8 +661,44 @@ export function DashboardShell({ username, warnings, initialDbConfigured }: Dash
                 />
               ) : null}
 
+              {activeTab === 'subscriptions' ? (
+                <SubscriptionsTab appId={selectedApp.app_id} refreshSignal={refreshSignal} />
+              ) : null}
+
+              {activeTab === 'variables' ? (
+                <VariablesTab appId={selectedApp.app_id} refreshSignal={refreshSignal} />
+              ) : null}
+
+              {activeTab === 'files' ? (
+                <FilesTab appId={selectedApp.app_id} refreshSignal={refreshSignal} />
+              ) : null}
+
+              {activeTab === 'webhooks' ? (
+                <WebhooksTab appId={selectedApp.app_id} refreshSignal={refreshSignal} />
+              ) : null}
+
+              {activeTab === 'blacklist' ? (
+                <BlacklistTab
+                  appId={selectedApp.app_id}
+                  refreshSignal={refreshSignal}
+                  onMutated={() => void loadAppDetail(selectedApp.app_id)}
+                />
+              ) : null}
+
+              {activeTab === 'sessions' ? (
+                <SessionsTab
+                  appId={selectedApp.app_id}
+                  refreshSignal={refreshSignal}
+                  onMutated={() => void loadAppDetail(selectedApp.app_id)}
+                />
+              ) : null}
+
               {activeTab === 'logs' ? (
                 <LogsTab appId={selectedApp.app_id} refreshSignal={refreshSignal} />
+              ) : null}
+
+              {activeTab === 'audit' ? (
+                <AuditLogsTab appId={selectedApp.app_id} refreshSignal={refreshSignal} />
               ) : null}
 
               {activeTab === 'integration' ? <IntegrationTab app={selectedApp} /> : null}
@@ -618,10 +738,7 @@ export function DashboardShell({ username, warnings, initialDbConfigured }: Dash
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label
-                htmlFor="new-app-version"
-                className="mb-1.5 block text-xs font-medium text-zinc-300"
-              >
+              <label htmlFor="new-app-version" className="mb-1.5 block text-xs font-medium text-zinc-300">
                 Initial Version
               </label>
               <input
@@ -635,10 +752,7 @@ export function DashboardShell({ username, warnings, initialDbConfigured }: Dash
             </div>
 
             <div>
-              <label
-                htmlFor="new-app-platform"
-                className="mb-1.5 block text-xs font-medium text-zinc-300"
-              >
+              <label htmlFor="new-app-platform" className="mb-1.5 block text-xs font-medium text-zinc-300">
                 Platform Tag
               </label>
               <input
