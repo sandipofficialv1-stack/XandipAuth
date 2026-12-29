@@ -1,0 +1,6 @@
+{
+  "name": "XandipAuth",
+  "description": "XandipAuth multi-app authentication, license key management, and hardware ID locking platform built with Next.js and PostgreSQL.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

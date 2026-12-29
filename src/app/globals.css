@@ -1,0 +1,280 @@
+@import "tailwindcss";
+@source "../**/*.{ts,tsx,js,jsx,mjs}";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme inline {
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+@layer base {
+  html {
+    color-scheme: dark;
+    background-color: #06080c;
+    color: #f4f4f5;
+  }
+
+  body {
+    background-color: #06080c;
+    color: #f4f4f5;
+    min-height: 100vh;
+    overflow-x: hidden;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  ::selection {
+    background-color: rgba(16, 185, 129, 0.28);
+    color: #f8fafc;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* XandipAuth Ambient Cyber-Grid & Gradient Orbs */
+.xandip-cyber-grid {
+  background-image:
+    linear-gradient(to right, rgba(148, 163, 184, 0.055) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(148, 163, 184, 0.055) 1px, transparent 1px);
+  background-size: 48px 48px;
+  mask-image: radial-gradient(ellipse 80% 70% at 50% 35%, #000 35%, transparent 100%);
+  -webkit-mask-image: radial-gradient(ellipse 80% 70% at 50% 35%, #000 35%, transparent 100%);
+  animation: xandipGridDrift 28s linear infinite;
+}
+
+.xandip-glass {
+  background: linear-gradient(
+    180deg,
+    rgba(24, 24, 30, 0.72) 0%,
+    rgba(13, 15, 20, 0.76) 100%
+  );
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid rgba(148, 163, 184, 0.11);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.045),
+    0 20px 48px -28px rgba(0, 0, 0, 0.9);
+}
+
+.xandip-glass-hover {
+  transition:
+    transform 220ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 220ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 220ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 220ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.xandip-glass-hover:hover {
+  transform: translateY(-2px);
+  border-color: rgba(16, 185, 129, 0.32);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 18px 36px -22px rgba(16, 185, 129, 0.24),
+    0 12px 28px -18px rgba(0, 0, 0, 0.85);
+}
+
+.xandip-btn-primary {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(135deg, #10b981 0%, #059669 100%);
+  color: #03150e;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.35),
+    0 8px 22px -10px rgba(16, 185, 129, 0.65);
+  transition:
+    transform 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    filter 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.xandip-btn-primary:hover:not(:disabled) {
+  transform: translateY(-1px);
+  filter: brightness(1.06);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.45),
+    0 12px 28px -10px rgba(16, 185, 129, 0.85);
+}
+
+.xandip-btn-primary:active:not(:disabled) {
+  transform: translateY(0) scale(0.985);
+}
+
+.xandip-input {
+  background-color: rgba(9, 11, 16, 0.8);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  color: #f4f4f5;
+  transition:
+    border-color 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.xandip-input:focus {
+  outline: none;
+  background-color: rgba(9, 11, 16, 0.96);
+  border-color: rgba(16, 185, 129, 0.65);
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.14);
+}
+
+/* Keyframes */
+@keyframes xandipGridDrift {
+  0% {
+    background-position: 0px 0px;
+  }
+  100% {
+    background-position: 48px 48px;
+  }
+}
+
+@keyframes xandipOrbFloatA {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.7;
+  }
+  50% {
+    transform: translate3d(38px, -28px, 0) scale(1.08);
+    opacity: 0.95;
+  }
+}
+
+@keyframes xandipOrbFloatB {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.6;
+  }
+  50% {
+    transform: translate3d(-34px, 26px, 0) scale(1.1);
+    opacity: 0.85;
+  }
+}
+
+@keyframes xandipFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes xandipSlideUp {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes xandipSlideDown {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -10px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes xandipModalZoom {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes xandipCopyPulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.55);
+  }
+  70% {
+    box-shadow: 0 0 0 8px rgba(16, 185, 129, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(16, 185, 129, 0);
+  }
+}
+
+@keyframes xandipBarGrow {
+  from {
+    transform: scaleY(0);
+  }
+  to {
+    transform: scaleY(1);
+  }
+}
+
+/* Utility classes */
+.animate-orb-a {
+  animation: xandipOrbFloatA 16s ease-in-out infinite;
+}
+
+.animate-orb-b {
+  animation: xandipOrbFloatB 20s ease-in-out infinite;
+}
+
+.animate-fade-in {
+  animation: xandipFadeIn 320ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-slide-up {
+  animation: xandipSlideUp 420ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-slide-down {
+  animation: xandipSlideDown 340ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-modal-zoom {
+  animation: xandipModalZoom 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-copy-pulse {
+  animation: xandipCopyPulse 550ms ease-out;
+}
+
+.animate-bar-grow {
+  transform-origin: bottom;
+  animation: xandipBarGrow 650ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* Subtle dark scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #27272a;
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #3f3f46;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .xandip-cyber-grid,
+  .animate-orb-a,
+  .animate-orb-b,
+  .animate-fade-in,
+  .animate-slide-up,
+  .animate-slide-down,
+  .animate-modal-zoom,
+  .animate-copy-pulse,
+  .animate-bar-grow {
+    animation: none !important;
+  }
+}
