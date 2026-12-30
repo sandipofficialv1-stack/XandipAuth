@@ -54,9 +54,10 @@ export async function query<T extends QueryResultRow = QueryResultRow>(
 }
 
 const REQUIRED_TABLES = [
+  'app_hashes',
+  'app_variables',
   'apps',
   'audit_logs',
-  'app_variables',
   'blacklists',
   'files',
   'licenses',
@@ -87,6 +88,15 @@ CREATE TABLE IF NOT EXISTS apps (
   discord_webhook TEXT NOT NULL DEFAULT '',
   session_expiry_minutes INT NOT NULL DEFAULT 60,
   created_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS app_hashes (
+  id SERIAL PRIMARY KEY,
+  app_id VARCHAR(128) NOT NULL,
+  hash_value VARCHAR(255) NOT NULL,
+  label VARCHAR(160) NOT NULL DEFAULT '',
+  created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+  CONSTRAINT uq_app_hashes_app_hash UNIQUE (app_id, hash_value)
 );
 
 CREATE TABLE IF NOT EXISTS subscriptions (
@@ -246,7 +256,15 @@ INSERT INTO subscriptions (app_id, name, level)
 SELECT app_id, 'default', 1 FROM apps
 ON CONFLICT (app_id, name) DO NOTHING;
 
+-- Migrate any legacy single apps.app_hash into app_hashes (normalized lowercase)
+INSERT INTO app_hashes (app_id, hash_value, label)
+SELECT app_id, LOWER(TRIM(app_hash)), 'Migrated Legacy Hash'
+FROM apps
+WHERE TRIM(app_hash) <> ''
+ON CONFLICT (app_id, hash_value) DO NOTHING;
+
 -- 3. Indexes
+CREATE INDEX IF NOT EXISTS idx_app_hashes_app_id ON app_hashes(app_id);
 CREATE INDEX IF NOT EXISTS idx_subscriptions_app_id ON subscriptions(app_id);
 CREATE INDEX IF NOT EXISTS idx_licenses_app_id ON licenses(app_id);
 CREATE INDEX IF NOT EXISTS idx_users_app_id ON users(app_id);
@@ -261,7 +279,7 @@ CREATE INDEX IF NOT EXISTS idx_logs_app_id_created ON logs(app_id, created_at DE
 CREATE INDEX IF NOT EXISTS idx_audit_logs_app_created ON audit_logs(app_id, created_at DESC);
 `;
 
-const SCHEMA_VERSION = 'v2_keyauth_full';
+const SCHEMA_VERSION = 'v3_multihash_hmac';
 
 export async function ensureDbInitialized(): Promise<void> {
   const globalForDb = globalThis as unknown as {

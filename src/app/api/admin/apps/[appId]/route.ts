@@ -290,6 +290,7 @@ export async function DELETE(
     const deletedApp = res.rows[0];
     // Cascade delete operational data while permanently preserving audit_logs
     await Promise.all([
+      query(`DELETE FROM app_hashes WHERE app_id = $1`, [appId]),
       query(`DELETE FROM subscriptions WHERE app_id = $1`, [appId]),
       query(`DELETE FROM licenses WHERE app_id = $1`, [appId]),
       query(`DELETE FROM users WHERE app_id = $1`, [appId]),

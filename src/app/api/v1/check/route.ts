@@ -5,6 +5,7 @@ import {
   corsOptionsResponse,
   getClientIp,
   requireValidSession,
+  signedCorsJson,
   validateClientApp,
 } from '@/lib/api-v1';
 
@@ -40,9 +41,16 @@ export async function POST(request: Request) {
   if (check.error) return check.error;
 
   const ses = await requireValidSession(check.app, sessionid, ip, 'CHECK');
-  if (ses.error) return ses.error;
+  if (ses.error) {
+    try {
+      const errBody = (await ses.error.clone().json()) as Record<string, unknown>;
+      return signedCorsJson(check.app, errBody, ses.error.status);
+    } catch {
+      return ses.error;
+    }
+  }
 
-  return corsJson({
+  return signedCorsJson(check.app, {
     success: true,
     message: 'Session is valid',
     sessionid: ses.session.session_id,

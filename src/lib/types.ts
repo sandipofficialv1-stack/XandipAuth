@@ -19,6 +19,14 @@ export interface AppRecord {
   created_at: string;
 }
 
+export interface AppHashRecord {
+  id: number;
+  app_id: string;
+  hash_value: string;
+  label: string;
+  created_at: string;
+}
+
 export interface SubscriptionRecord {
   id: number;
   app_id: string;

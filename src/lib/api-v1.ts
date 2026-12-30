@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { ensureDbInitialized, getSafeDbErrorMessage, isDbNotConfiguredError, query } from '@/lib/db';
-import { generateSessionId, safeCompare, validateSafeOutboundUrl } from '@/lib/crypto';
+import { generateSessionId, safeCompare, signApiResponse, validateSafeOutboundUrl } from '@/lib/crypto';
 import type { AppRecord, AuditLogRecord, SessionRecord, UserRecord } from '@/lib/types';
 
 export const CORS_HEADERS: Record<string, string> = {
@@ -16,6 +16,18 @@ export function corsOptionsResponse(): NextResponse {
 
 export function corsJson(body: Record<string, unknown>, status = 200): NextResponse {
   return NextResponse.json(body, { status, headers: CORS_HEADERS });
+}
+
+export function signedCorsJson(
+  app: AppRecord,
+  body: Record<string, unknown>,
+  status = 200
+): NextResponse {
+  const timestamp = Date.now();
+  const success = Boolean(body.success);
+  const sessionid = typeof body.sessionid === 'string' ? body.sessionid : '';
+  const signature = signApiResponse(app.app_secret, success, timestamp, sessionid, app.app_id);
+  return corsJson({ ...body, timestamp, signature }, status);
 }
 
 export function getClientIp(request: Request): string {
@@ -270,6 +282,70 @@ export async function validateClientApp(
   }
 
   return { app };
+}
+
+/**
+ * Validates the incoming binary/APK hash against all approved hashes stored in
+ * `app_hashes` for this application when `app.hash_check` is enabled.
+ * Returns a signed 403 NextResponse on failure, or null when valid / disabled.
+ */
+export async function verifyAppHash(
+  app: AppRecord,
+  submittedHash: string,
+  action: string,
+  ip: string,
+  username = '',
+  deviceId = ''
+): Promise<NextResponse | null> {
+  if (!app.hash_check) return null;
+
+  const cleanHash = submittedHash.trim().toLowerCase();
+  const approvedRes = await query<{ hash_value: string }>(
+    `SELECT hash_value FROM app_hashes WHERE app_id = $1`,
+    [app.app_id]
+  );
+
+  const isMatched =
+    cleanHash.length > 0 &&
+    approvedRes.rows.some((row) => safeCompare(cleanHash, row.hash_value.trim().toLowerCase()));
+
+  if (isMatched) return null;
+
+  const message = cleanHash
+    ? `Invalid hash: ${cleanHash}`
+    : 'Missing hash: Application integrity check failed';
+
+  await logApiEvent({
+    app_id: app.app_id,
+    action: 'INVALID_HASH',
+    username,
+    device_id: deviceId,
+    ip,
+    status: 'FAILED',
+    message,
+  });
+
+  sendDiscordWebhookAsync(app.discord_webhook, {
+    title: `${app.name} — Invalid Hash Blocked`,
+    description: `Rejected \`${action}\` due to unapproved application hash.`,
+    color: 0xf43f5e,
+    fields: [
+      { name: 'User / Key', value: username || '—', inline: true },
+      { name: 'IP', value: ip, inline: true },
+      { name: 'Submitted Hash', value: cleanHash || '(missing)' },
+    ],
+  });
+
+  return signedCorsJson(
+    app,
+    {
+      success: false,
+      code: 'INVALID_HASH',
+      message: 'Application integrity check failed (Invalid Hash)',
+      ...(cleanHash ? { submitted_hash: cleanHash } : {}),
+    },
+    403
+  );
 }
 
 export async function createAppSession(params: {

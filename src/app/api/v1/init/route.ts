@@ -5,10 +5,11 @@ import {
   createAppSession,
   getClientIp,
   logApiEvent,
+  signedCorsJson,
   validateClientApp,
+  verifyAppHash,
 } from '@/lib/api-v1';
 import { query } from '@/lib/db';
-import { safeCompare } from '@/lib/crypto';
 
 export const dynamic = 'force-dynamic';
 
@@ -44,27 +45,9 @@ export async function POST(request: Request) {
 
   const app = check.app;
 
-  // Optional binary hash check
-  if (app.hash_check && app.app_hash.trim()) {
-    const providedHash = hash.trim();
-    if (!providedHash || !safeCompare(providedHash.toLowerCase(), app.app_hash.trim().toLowerCase())) {
-      await logApiEvent({
-        app_id: app.app_id,
-        action: 'INIT',
-        ip,
-        status: 'FAILED',
-        message: 'Application hash mismatch',
-      });
-      return corsJson(
-        {
-          success: false,
-          code: 'INVALID_HASH',
-          message: 'Application integrity hash verification failed',
-        },
-        403
-      );
-    }
-  }
+  // Multi-hash verification against app_hashes
+  const hashError = await verifyAppHash(app, hash, 'INIT', ip);
+  if (hashError) return hashError;
 
   if (version.trim() !== app.version.trim()) {
     await logApiEvent({
@@ -74,7 +57,8 @@ export async function POST(request: Request) {
       status: 'FAILED',
       message: `Outdated client version (${version || 'empty'} vs ${app.version})`,
     });
-    return corsJson(
+    return signedCorsJson(
+      app,
       {
         success: false,
         code: 'OUTDATED',
@@ -104,7 +88,7 @@ export async function POST(request: Request) {
     message: `Initialized v${app.version}`,
   });
 
-  return corsJson({
+  return signedCorsJson(app, {
     success: true,
     message: 'Initialized',
     sessionid: session.session_id,

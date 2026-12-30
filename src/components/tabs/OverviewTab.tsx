@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -8,11 +8,13 @@ import {
   Eye,
   EyeOff,
   Loader2,
+  Plus,
   RefreshCw,
+  ShieldCheck,
   Trash2,
 } from 'lucide-react';
 import { apiFetch, formatRelativeTime } from '@/lib/client-api';
-import type { AppRecord, AppStats } from '@/lib/types';
+import type { AppHashRecord, AppRecord, AppStats } from '@/lib/types';
 import { Modal } from '@/components/Modal';
 import { useToast } from '@/components/ToastProvider';
 
@@ -51,11 +53,18 @@ export function OverviewTab({
   const [hwidLock, setHwidLock] = useState(app.hwid_lock);
   const [minHwidLength, setMinHwidLength] = useState(app.min_hwid_length ?? 4);
   const [hashCheck, setHashCheck] = useState(Boolean(app.hash_check));
-  const [appHash, setAppHash] = useState(app.app_hash || '');
   const [discordWebhook, setDiscordWebhook] = useState(app.discord_webhook || '');
   const [sessionExpiryMinutes, setSessionExpiryMinutes] = useState(app.session_expiry_minutes ?? 60);
 
   const [saving, setSaving] = useState(false);
+
+  const [hashes, setHashes] = useState<AppHashRecord[]>([]);
+  const [hashesLoading, setHashesLoading] = useState(true);
+  const [newHashValue, setNewHashValue] = useState('');
+  const [newHashLabel, setNewHashLabel] = useState('');
+  const [addingHash, setAddingHash] = useState(false);
+  const [deletingHashId, setDeletingHashId] = useState<number | null>(null);
+  const [copiedHashId, setCopiedHashId] = useState<number | null>(null);
 
   const [regenModalOpen, setRegenModalOpen] = useState(false);
   const [regenerating, setRegenerating] = useState(false);
@@ -64,6 +73,20 @@ export function OverviewTab({
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
   const [deleteReason, setDeleteReason] = useState('');
   const [deleting, setDeleting] = useState(false);
+
+  const loadHashes = useCallback(async () => {
+    setHashesLoading(true);
+    try {
+      const res = await apiFetch<{ success?: boolean; hashes?: AppHashRecord[] }>(
+        `/api/admin/apps/${encodeURIComponent(app.app_id)}/hashes`
+      );
+      if (res.ok && Array.isArray(res.data.hashes)) {
+        setHashes(res.data.hashes);
+      }
+    } finally {
+      setHashesLoading(false);
+    }
+  }, [app.app_id]);
 
   useEffect(() => {
     setName(app.name);
@@ -75,11 +98,16 @@ export function OverviewTab({
     setHwidLock(app.hwid_lock);
     setMinHwidLength(app.min_hwid_length ?? 4);
     setHashCheck(Boolean(app.hash_check));
-    setAppHash(app.app_hash || '');
     setDiscordWebhook(app.discord_webhook || '');
     setSessionExpiryMinutes(app.session_expiry_minutes ?? 60);
     setShowSecret(false);
+    setNewHashValue('');
+    setNewHashLabel('');
   }, [app]);
+
+  useEffect(() => {
+    void loadHashes();
+  }, [loadHashes]);
 
   async function handleCopy(value: string, field: 'id' | 'secret') {
     try {
@@ -111,7 +139,6 @@ export function OverviewTab({
             hwid_lock: hwidLock,
             min_hwid_length: Math.max(1, Math.min(128, Number(minHwidLength) || 4)),
             hash_check: hashCheck,
-            app_hash: appHash,
             discord_webhook: discordWebhook,
             session_expiry_minutes: Math.max(5, Math.min(10080, Number(sessionExpiryMinutes) || 60)),
           }),
@@ -128,6 +155,75 @@ export function OverviewTab({
       toast.error('Network error while saving settings.');
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function handleAddHash(e: FormEvent) {
+    e.preventDefault();
+    const cleaned = newHashValue.trim();
+    if (cleaned.length < 8) {
+      toast.error('Enter a valid hex hash (MD5 or SHA-256, at least 8 characters).');
+      return;
+    }
+    setAddingHash(true);
+    try {
+      const res = await apiFetch<{ success?: boolean; hash?: AppHashRecord; message?: string }>(
+        `/api/admin/apps/${encodeURIComponent(app.app_id)}/hashes`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            hash_value: cleaned,
+            label: newHashLabel.trim(),
+          }),
+        }
+      );
+      if (res.status === 409) {
+        toast.info(res.data.message || 'That hash is already approved for this app.');
+        return;
+      }
+      if (!res.ok || !res.data.hash) {
+        toast.error(res.data.message || 'Failed to add approved hash.');
+        return;
+      }
+      setHashes((prev) => [res.data.hash!, ...prev]);
+      setNewHashValue('');
+      setNewHashLabel('');
+      toast.success('Build hash added to allowlist.');
+    } catch {
+      toast.error('Network error while adding hash.');
+    } finally {
+      setAddingHash(false);
+    }
+  }
+
+  async function handleDeleteHash(hashId: number) {
+    setDeletingHashId(hashId);
+    try {
+      const res = await apiFetch<{ success?: boolean; message?: string }>(
+        `/api/admin/apps/${encodeURIComponent(app.app_id)}/hashes?id=${encodeURIComponent(String(hashId))}`,
+        { method: 'DELETE' }
+      );
+      if (res.ok) {
+        setHashes((prev) => prev.filter((item) => item.id !== hashId));
+        toast.success('Hash removed from allowlist.');
+      } else {
+        toast.error(res.data.message || 'Failed to delete hash.');
+      }
+    } catch {
+      toast.error('Network error while deleting hash.');
+    } finally {
+      setDeletingHashId(null);
+    }
+  }
+
+  async function handleCopyHash(hash: AppHashRecord) {
+    try {
+      await navigator.clipboard.writeText(hash.hash_value);
+      setCopiedHashId(hash.id);
+      toast.success('Hash copied.');
+      setTimeout(() => setCopiedHashId(null), 1500);
+    } catch {
+      toast.error('Unable to access clipboard.');
     }
   }
 
@@ -575,7 +671,9 @@ export function OverviewTab({
               <div>
                 <p className="text-xs font-semibold text-zinc-100">Client Hash Check</p>
                 <p className="mt-1 text-[11px] text-zinc-400">
-                  {hashCheck ? 'Enforces MD5/SHA256 hash on /init.' : 'Disabled — ignores client hash.'}
+                  {hashCheck
+                    ? 'Enforces approved SHA-256 / MD5 hashes across auth endpoints.'
+                    : 'Disabled — skips client binary integrity check.'}
                 </p>
               </div>
               <input
@@ -588,22 +686,15 @@ export function OverviewTab({
           </div>
 
           {hashCheck ? (
-            <div>
-              <label
-                htmlFor="app-expected-hash"
-                className="mb-1.5 block text-xs font-medium text-zinc-300"
-              >
-                Expected Client Binary Hash (MD5 / SHA256)
-              </label>
-              <input
-                id="app-expected-hash"
-                type="text"
-                maxLength={255}
-                value={appHash}
-                onChange={(e) => setAppHash(e.target.value)}
-                placeholder="Paste allowed executable checksum..."
-                className="xandip-input w-full rounded-lg px-3 py-2 font-mono text-xs text-zinc-100 placeholder-zinc-600"
-              />
+            <div className="flex items-start gap-2.5 rounded-lg border border-emerald-500/20 bg-emerald-500/5 px-3.5 py-2.5 text-xs text-emerald-200/90">
+              <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+              <p>
+                Multi-hash verification is active on <span className="font-mono text-zinc-100">/init</span>,{' '}
+                <span className="font-mono text-zinc-100">/login</span>,{' '}
+                <span className="font-mono text-zinc-100">/register</span>, and{' '}
+                <span className="font-mono text-zinc-100">/license</span>. Manage allowed SHA-256 / MD5 build
+                hashes in the Approved Hashes Manager below.
+              </p>
             </div>
           ) : null}
 
@@ -631,6 +722,168 @@ export function OverviewTab({
             </button>
           </div>
         </form>
+      </section>
+
+      {/* Approved Hashes Manager (Standalone section — no nested form) */}
+      <section
+        className="xandip-glass animate-slide-up rounded-2xl p-6"
+        style={{ animationDelay: '300ms' }}
+      >
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <div className="flex items-center gap-2.5">
+              <h2 className="text-sm font-semibold text-zinc-100">Approved Hashes Manager</h2>
+              <span
+                className={`rounded px-2 py-0.5 text-[11px] font-medium ${
+                  hashCheck
+                    ? 'border border-emerald-500/25 bg-emerald-500/10 text-emerald-400'
+                    : 'border border-zinc-700/70 bg-zinc-800/60 text-zinc-400'
+                }`}
+              >
+                {hashCheck ? 'Enforced' : 'Bypassed'}
+              </span>
+            </div>
+            <p className="mt-1 text-xs text-zinc-400">
+              Whitelist SHA-256 or MD5 checksums for multiple client builds (e.g., Android APKs, Windows EXEs).{' '}
+              <span className="font-mono text-zinc-300 tabular-nums">{hashes.length}</span> approved{' '}
+              {hashes.length === 1 ? 'hash' : 'hashes'}.
+            </p>
+          </div>
+        </div>
+
+        {hashCheck && !hashesLoading && hashes.length === 0 ? (
+          <div className="mt-4 flex items-start gap-2.5 rounded-lg border border-amber-500/30 bg-amber-950/20 px-3.5 py-2.5 text-xs text-amber-200">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+            <span>
+              Hash Check is enabled but no hashes are approved yet. Clients will receive{' '}
+              <span className="font-mono">403 INVALID_HASH</span> until you add at least one build hash below.
+            </span>
+          </div>
+        ) : null}
+
+        <form
+          onSubmit={handleAddHash}
+          className="mt-5 grid grid-cols-1 gap-3 md:grid-cols-12"
+        >
+          <div className="md:col-span-6">
+            <label htmlFor="new-hash-value" className="mb-1.5 block text-xs font-medium text-zinc-300">
+              SHA-256 / MD5 Hash
+            </label>
+            <input
+              id="new-hash-value"
+              type="text"
+              required
+              maxLength={255}
+              value={newHashValue}
+              onChange={(e) => setNewHashValue(e.target.value)}
+              placeholder="Paste hex checksum (case-insensitive)..."
+              className="xandip-input w-full rounded-lg px-3 py-2 font-mono text-xs text-zinc-100 placeholder-zinc-600"
+            />
+          </div>
+          <div className="md:col-span-4">
+            <label htmlFor="new-hash-label" className="mb-1.5 block text-xs font-medium text-zinc-300">
+              Label (Optional)
+            </label>
+            <input
+              id="new-hash-label"
+              type="text"
+              maxLength={120}
+              value={newHashLabel}
+              onChange={(e) => setNewHashLabel(e.target.value)}
+              placeholder="e.g., v1.2 Windows EXE"
+              className="xandip-input w-full rounded-lg px-3 py-2 text-xs text-zinc-100 placeholder-zinc-600"
+            />
+          </div>
+          <div className="flex items-end md:col-span-2">
+            <button
+              type="submit"
+              disabled={addingHash || !newHashValue.trim()}
+              className="xandip-btn-primary inline-flex w-full items-center justify-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-60 whitespace-nowrap"
+            >
+              {addingHash ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Plus className="h-3.5 w-3.5" />
+              )}
+              <span>Add Hash</span>
+            </button>
+          </div>
+        </form>
+
+        <div className="mt-5 overflow-x-auto rounded-xl border border-zinc-800/80 bg-zinc-950/50">
+          <table className="w-full min-w-[640px] border-collapse text-left text-xs">
+            <thead>
+              <tr className="border-b border-zinc-800/80 text-[11px] font-medium text-zinc-400">
+                <th className="px-4 py-2.5">Approved Hash</th>
+                <th className="px-4 py-2.5">Label</th>
+                <th className="px-4 py-2.5">Added</th>
+                <th className="px-4 py-2.5 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-zinc-800/60">
+              {hashesLoading ? (
+                <tr>
+                  <td colSpan={4} className="px-4 py-8 text-center text-zinc-500">
+                    Loading approved hashes...
+                  </td>
+                </tr>
+              ) : hashes.length === 0 ? (
+                <tr>
+                  <td colSpan={4} className="px-4 py-8 text-center text-zinc-500">
+                    No approved hashes yet. Add one above or approve an unverified build directly from API Logs.
+                  </td>
+                </tr>
+              ) : (
+                hashes.map((item) => (
+                  <tr key={item.id} className="transition-colors hover:bg-zinc-800/30">
+                    <td className="max-w-[320px] px-4 py-2.5 font-mono text-[11px] text-zinc-200">
+                      <div className="flex items-center gap-2">
+                        <span className="truncate" title={item.hash_value}>
+                          {item.hash_value}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyHash(item)}
+                          aria-label="Copy hash"
+                          className={`shrink-0 rounded p-1 transition-colors ${
+                            copiedHashId === item.id
+                              ? 'text-emerald-400'
+                              : 'text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200'
+                          }`}
+                        >
+                          {copiedHashId === item.id ? (
+                            <Check className="h-3.5 w-3.5" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      </div>
+                    </td>
+                    <td className="px-4 py-2.5 text-zinc-300">{item.label || '—'}</td>
+                    <td className="px-4 py-2.5 text-zinc-500 tabular-nums whitespace-nowrap">
+                      {formatRelativeTime(item.created_at)}
+                    </td>
+                    <td className="px-4 py-2.5 text-right">
+                      <button
+                        type="button"
+                        disabled={deletingHashId === item.id}
+                        onClick={() => void handleDeleteHash(item.id)}
+                        className="inline-flex items-center gap-1 rounded-md border border-rose-500/25 bg-rose-950/20 px-2.5 py-1 text-[11px] font-medium text-rose-300 transition-colors hover:bg-rose-950/40 disabled:opacity-50"
+                      >
+                        {deletingHashId === item.id ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <Trash2 className="h-3 w-3" />
+                        )}
+                        <span>Delete</span>
+                      </button>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
       </section>
 
       {/* Regenerate Secret Confirmation Modal */}

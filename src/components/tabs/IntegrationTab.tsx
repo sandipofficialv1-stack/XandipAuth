@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import { Check, Copy, Eye, EyeOff, FlaskConical, Loader2, Play, X } from 'lucide-react';
+import { Check, Copy, Eye, EyeOff, FlaskConical, Loader2, Play, ShieldCheck, X } from 'lucide-react';
 import { getSdkSnippet, type SdkLanguage } from '@/lib/sdk-templates';
 import type { AppRecord } from '@/lib/types';
 import { useToast } from '@/components/ToastProvider';
@@ -14,18 +14,80 @@ const LANGUAGES: { id: SdkLanguage; label: string; runtime: string }[] = [
   { id: 'python', label: 'Python', runtime: 'Desktop · requests + MachineGuid' },
   { id: 'csharp', label: 'C# (.NET)', runtime: 'Desktop · HttpClient + MachineGuid' },
   { id: 'cpp', label: 'C++', runtime: 'Windows · WinHTTP + Registry HWID' },
-  { id: 'kotlin', label: 'Android (Kotlin)', runtime: 'Mobile · OkHttp + ANDROID_ID' },
+  { id: 'kotlin', label: 'Android (Kotlin)', runtime: 'Mobile · OkHttp + Keystore + 2m HMAC' },
   { id: 'javascript', label: 'JS / TS', runtime: 'Web / Node · fetch SDK' },
   { id: 'dart', label: 'Flutter / Dart', runtime: 'Cross-Platform · http package' },
   { id: 'curl', label: 'cURL', runtime: 'Shell · Direct REST calls' },
 ];
 
+type AndroidConfigTab = 'gradle' | 'manifest' | 'proguard';
+
+function getAndroidHardeningSnippet(tab: AndroidConfigTab): { filename: string; code: string } {
+  if (tab === 'gradle') {
+    return {
+      filename: 'app/build.gradle.kts',
+      code: `android {
+    buildFeatures {
+        buildConfig = true
+    }
+
+    buildTypes {
+        getByName("release") {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            isDebuggable = false
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+        }
+    }
+}
+
+dependencies {
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("androidx.security:security-crypto:1.1.0-alpha06")
+}`,
+    };
+  }
+  if (tab === 'manifest') {
+    return {
+      filename: 'app/src/main/AndroidManifest.xml',
+      code: `<application
+    android:allowBackup="false"
+    android:fullBackupContent="false"
+    android:usesCleartextTraffic="false"
+    ...>
+    <!-- Keep debug/proxy CAs untrusted in release builds (default Android behavior) -->
+</application>`,
+    };
+  }
+  return {
+    filename: 'app/proguard-rules.pro',
+    code: `# XandipAuth & OkHttp release rules
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-keepattributes Signature,InnerClasses,EnclosingMethod
+
+# Keep AndroidX Security Crypto / Tink keyset classes intact
+-keep class androidx.security.crypto.** { *; }
+-keep class com.google.crypto.tink.** { *; }
+
+# Remove verbose debug logs in release builds
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+    public static int d(...);
+    public static int i(...);
+}`,
+  };
+}
+
 const ENDPOINTS = [
-  { path: '/api/v1/init', method: 'POST', fields: 'app_id, app_secret, version, hash?', purpose: 'Validates version/hash, checks blacklist, returns sessionid.' },
-  { path: '/api/v1/register', method: 'POST', fields: 'app_id, app_secret, sessionid?, username, password, license_key, device_id', purpose: 'Redeems a license key (respects max_uses & tier) and creates user.' },
-  { path: '/api/v1/login', method: 'POST', fields: 'app_id, app_secret, sessionid?, username, password, device_id', purpose: 'Authenticates user, checks HWID/ban/expiry, upgrades session.' },
-  { path: '/api/v1/license', method: 'POST', fields: 'app_id, app_secret, sessionid?, license_key, device_id', purpose: 'Key-only activation on first use or login on subsequent uses.' },
-  { path: '/api/v1/check', method: 'POST', fields: 'app_id, app_secret, sessionid', purpose: 'Heartbeat to verify session validity, ban state, and expiry.' },
+  { path: '/api/v1/init', method: 'POST', fields: 'app_id, app_secret, version, hash?', purpose: 'Validates version & multi-hash allowlist, checks blacklist, returns HMAC-signed sessionid.' },
+  { path: '/api/v1/register', method: 'POST', fields: 'app_id, app_secret, sessionid?, username, password, license_key, device_id, hash?', purpose: 'Redeems key, verifies hash, creates user, returns HMAC-signed response.' },
+  { path: '/api/v1/login', method: 'POST', fields: 'app_id, app_secret, sessionid?, username, password, device_id, hash?', purpose: 'Authenticates user, checks HWID/hash/ban/expiry, returns HMAC-signed response.' },
+  { path: '/api/v1/license', method: 'POST', fields: 'app_id, app_secret, sessionid?, license_key, device_id, hash?', purpose: 'Key-only activation or login with hash check and HMAC-signed response.' },
+  { path: '/api/v1/check', method: 'POST', fields: 'app_id, app_secret, sessionid', purpose: 'Heartbeat returning HMAC-signed session validity, ban state, and expiry.' },
   { path: '/api/v1/var', method: 'POST', fields: 'app_id, app_secret, sessionid?, var_id', purpose: 'Reads a server-side app variable securely.' },
   { path: '/api/v1/setvar', method: 'POST', fields: 'app_id, app_secret, sessionid, var_name, var_value', purpose: 'Stores a per-user cloud variable.' },
   { path: '/api/v1/getvar', method: 'POST', fields: 'app_id, app_secret, sessionid, var_name', purpose: 'Reads a per-user cloud variable.' },
@@ -42,6 +104,8 @@ export function IntegrationTab({ app }: IntegrationTabProps) {
   const [language, setLanguage] = useState<SdkLanguage>('python');
   const [showSecretInCode, setShowSecretInCode] = useState(true);
   const [copied, setCopied] = useState(false);
+  const [androidTab, setAndroidTab] = useState<AndroidConfigTab>('gradle');
+  const [copiedAndroid, setCopiedAndroid] = useState(false);
 
   // Live API Tester Drawer state
   const [testerOpen, setTesterOpen] = useState(false);
@@ -95,6 +159,18 @@ export function IntegrationTab({ app }: IntegrationTabProps) {
     }
   }
 
+  async function handleCopyAndroidConfig() {
+    const snippet = getAndroidHardeningSnippet(androidTab);
+    try {
+      await navigator.clipboard.writeText(snippet.code);
+      setCopiedAndroid(true);
+      toast.success(`Copied ${snippet.filename}.`);
+      setTimeout(() => setCopiedAndroid(false), 1600);
+    } catch {
+      toast.error('Clipboard access denied.');
+    }
+  }
+
   async function handleRunLiveTest() {
     setTesting(true);
     setTestResult(null);
@@ -105,9 +181,11 @@ export function IntegrationTab({ app }: IntegrationTabProps) {
     };
 
     if (sessionId.trim() && testEp !== 'init') payload.sessionid = sessionId.trim();
+    if (testHash.trim() && (testEp === 'init' || testEp === 'register' || testEp === 'login' || testEp === 'license')) {
+      payload.hash = testHash.trim();
+    }
     if (testEp === 'init') {
       payload.version = testVersion.trim();
-      if (testHash.trim()) payload.hash = testHash.trim();
     } else if (testEp === 'register') {
       payload.username = testUsername.trim();
       payload.password = testPassword;
@@ -147,6 +225,12 @@ export function IntegrationTab({ app }: IntegrationTabProps) {
   }
 
   const activeLang = LANGUAGES.find((l) => l.id === language) ?? LANGUAGES[0];
+  const isResponseHmacSigned =
+    testResult !== null &&
+    typeof testResult.body === 'object' &&
+    testResult.body !== null &&
+    'signature' in testResult.body &&
+    'timestamp' in testResult.body;
 
   return (
     <div className="space-y-6">
@@ -242,6 +326,68 @@ export function IntegrationTab({ app }: IntegrationTabProps) {
         </div>
       </section>
 
+      {/* Android Release Hardening Configs */}
+      {language === 'kotlin' ? (
+        <section className="xandip-glass animate-slide-up overflow-hidden rounded-2xl">
+          <div className="flex flex-wrap items-start justify-between gap-4 border-b border-zinc-800/80 p-5">
+            <div className="flex items-start gap-3">
+              <div className="mt-0.5 rounded-lg border border-emerald-500/25 bg-emerald-500/10 p-2">
+                <ShieldCheck className="h-4 w-4 text-emerald-400" />
+              </div>
+              <div>
+                <h3 className="text-sm font-semibold text-zinc-100">Android Release Hardening Checklist</h3>
+                <p className="mt-1 text-xs text-zinc-400">
+                  Copy these release settings into your Android project to enable R8 shrinking &amp; obfuscation,
+                  disable backups, enforce HTTPS, and protect session tokens with Android Keystore.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleCopyAndroidConfig()}
+              className="inline-flex items-center gap-1.5 rounded-md border border-zinc-700/80 bg-zinc-900 px-3 py-1.5 text-[11px] font-medium text-zinc-200 transition-colors hover:bg-zinc-800 whitespace-nowrap"
+            >
+              {copiedAndroid ? (
+                <>
+                  <Check className="h-3 w-3 text-emerald-400" />
+                  <span>Copied</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3 w-3 text-zinc-400" />
+                  <span>Copy {getAndroidHardeningSnippet(androidTab).filename}</span>
+                </>
+              )}
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 border-b border-zinc-800/60 bg-zinc-950/50 px-5 py-2.5">
+            {([
+              { id: 'gradle', label: 'app/build.gradle.kts' },
+              { id: 'manifest', label: 'AndroidManifest.xml' },
+              { id: 'proguard', label: 'proguard-rules.pro' },
+            ] as const).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setAndroidTab(tab.id)}
+                className={`rounded-md px-2.5 py-1 font-mono text-[11px] font-medium transition-colors whitespace-nowrap ${
+                  androidTab === tab.id
+                    ? 'bg-emerald-500 text-zinc-950'
+                    : 'border border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-100'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+          <div className="max-h-72 overflow-auto bg-zinc-950 p-5">
+            <pre className="font-mono text-xs leading-relaxed text-zinc-200">
+              <code>{getAndroidHardeningSnippet(androidTab).code}</code>
+            </pre>
+          </div>
+        </section>
+      ) : null}
+
       {/* Interactive Live API Tester Panel */}
       {testerOpen ? (
         <section className="xandip-glass animate-slide-up rounded-2xl p-6">
@@ -294,28 +440,29 @@ export function IntegrationTab({ app }: IntegrationTabProps) {
                 />
               </div>
             ) : (
-              <>
-                <div>
-                  <label className="mb-1 block text-[11px] font-medium text-zinc-400">version</label>
-                  <input
-                    type="text"
-                    value={testVersion}
-                    onChange={(e) => setTestVersion(e.target.value)}
-                    className="xandip-input w-full rounded-lg px-3 py-1.5 font-mono text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[11px] font-medium text-zinc-400">hash (optional)</label>
-                  <input
-                    type="text"
-                    value={testHash}
-                    onChange={(e) => setTestHash(e.target.value)}
-                    placeholder="Client checksum"
-                    className="xandip-input w-full rounded-lg px-3 py-1.5 font-mono text-xs placeholder-zinc-600"
-                  />
-                </div>
-              </>
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-zinc-400">version</label>
+                <input
+                  type="text"
+                  value={testVersion}
+                  onChange={(e) => setTestVersion(e.target.value)}
+                  className="xandip-input w-full rounded-lg px-3 py-1.5 font-mono text-xs"
+                />
+              </div>
             )}
+
+            {testEp === 'init' || testEp === 'register' || testEp === 'login' || testEp === 'license' ? (
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-zinc-400">hash (optional)</label>
+                <input
+                  type="text"
+                  value={testHash}
+                  onChange={(e) => setTestHash(e.target.value)}
+                  placeholder="SHA-256 / MD5 checksum"
+                  className="xandip-input w-full rounded-lg px-3 py-1.5 font-mono text-xs placeholder-zinc-600"
+                />
+              </div>
+            ) : null}
 
             {testEp === 'register' || testEp === 'login' ? (
               <>
@@ -393,15 +540,22 @@ export function IntegrationTab({ app }: IntegrationTabProps) {
             <div className="mt-4 overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950">
               <div className="flex items-center justify-between border-b border-zinc-800/80 px-4 py-2 text-[11px]">
                 <span className="font-medium text-zinc-400">Response Body</span>
-                <span
-                  className={`rounded px-1.5 py-0.5 font-mono font-medium ${
-                    testResult.status >= 200 && testResult.status < 300
-                      ? 'bg-emerald-500/15 text-emerald-400'
-                      : 'bg-rose-500/15 text-rose-400'
-                  }`}
-                >
-                  HTTP {testResult.status}
-                </span>
+                <div className="flex items-center gap-2">
+                  {isResponseHmacSigned ? (
+                    <span className="rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[10px] font-medium text-emerald-300">
+                      HMAC Signed
+                    </span>
+                  ) : null}
+                  <span
+                    className={`rounded px-1.5 py-0.5 font-mono font-medium ${
+                      testResult.status >= 200 && testResult.status < 300
+                        ? 'bg-emerald-500/15 text-emerald-400'
+                        : 'bg-rose-500/15 text-rose-400'
+                    }`}
+                  >
+                    HTTP {testResult.status}
+                  </span>
+                </div>
               </div>
               <pre className="max-h-72 overflow-auto p-4 font-mono text-xs text-zinc-200">
                 {JSON.stringify(testResult.body, null, 2)}
@@ -416,7 +570,10 @@ export function IntegrationTab({ app }: IntegrationTabProps) {
         <div className="border-b border-zinc-800/80 px-5 py-4">
           <h3 className="text-sm font-semibold text-zinc-100">Complete REST API Reference (11 Endpoints)</h3>
           <p className="mt-1 text-xs text-zinc-400">
-            All endpoints accept JSON payloads over HTTPS and include CORS headers for cross-origin clients.
+            All endpoints accept JSON payloads over HTTPS with CORS enabled. Auth endpoints include{' '}
+            <code className="font-mono text-zinc-300">timestamp</code> and HMAC-SHA256{' '}
+            <code className="font-mono text-zinc-300">signature</code> signed with <code className="font-mono text-zinc-300">app_secret</code> over{' '}
+            <code className="font-mono text-emerald-400">{'${success}|${timestamp}|${sessionid}|${app_id}'}</code>.
           </p>
         </div>
         <div className="overflow-x-auto">

@@ -65,6 +65,22 @@ export function safeCompare(a: string, b: string): boolean {
   return crypto.timingSafeEqual(hashA, hashB);
 }
 
+/**
+ * Signs client API responses with HMAC-SHA256 using the application secret so
+ * client binaries can reject spoofed or proxy-tampered payloads.
+ * Signed payload format: `${success}|${timestamp}|${sessionid}|${app_id}`
+ */
+export function signApiResponse(
+  appSecret: string,
+  success: boolean,
+  timestamp: number,
+  sessionid: string,
+  appId: string
+): string {
+  const message = `${success}|${timestamp}|${sessionid}|${appId}`;
+  return crypto.createHmac('sha256', appSecret).update(message, 'utf8').digest('hex');
+}
+
 export function validateDownloadUrl(raw: string): { valid: boolean; value: string } {
   const trimmed = raw.trim();
   if (!trimmed) {

@@ -7,8 +7,10 @@ import {
   getClientIp,
   logApiEvent,
   sendDiscordWebhookAsync,
+  signedCorsJson,
   upgradeOrCreateSession,
   validateClientApp,
+  verifyAppHash,
 } from '@/lib/api-v1';
 import { computeExpiryFromDuration } from '@/lib/crypto';
 import { query } from '@/lib/db';
@@ -24,6 +26,7 @@ const registerSchema = z.object({
   password: z.string().min(4).max(128),
   license_key: z.string().min(1).max(255),
   device_id: z.string().max(255).optional().default(''),
+  hash: z.string().max(256).optional().default(''),
 });
 
 export async function OPTIONS() {
@@ -51,7 +54,8 @@ export async function POST(request: Request) {
     );
   }
 
-  const { app_id, app_secret, sessionid, username, password, license_key, device_id } = parsed.data;
+  const { app_id, app_secret, sessionid, username, password, license_key, device_id, hash } =
+    parsed.data;
   const cleanUser = username.trim();
   const cleanKey = license_key.trim();
   const cleanDevice = device_id.trim();
@@ -60,6 +64,10 @@ export async function POST(request: Request) {
   if (check.error) return check.error;
 
   const app = check.app;
+
+  // Multi-hash verification against app_hashes
+  const hashError = await verifyAppHash(app, hash, 'REGISTER', ip, cleanUser, cleanDevice);
+  if (hashError) return hashError;
 
   if (app.hwid_lock) {
     const minLen = Math.max(1, Number(app.min_hwid_length || 4));
@@ -74,7 +82,7 @@ export async function POST(request: Request) {
         status: 'FAILED',
         message: msg,
       });
-      return corsJson({ success: false, message: msg }, 400);
+      return signedCorsJson(app, { success: false, message: msg }, 400);
     }
   }
 
@@ -96,7 +104,7 @@ export async function POST(request: Request) {
       status: 'FAILED',
       message: 'Invalid license key',
     });
-    return corsJson({ success: false, message: 'Invalid license key' }, 400);
+    return signedCorsJson(app, { success: false, message: 'Invalid license key' }, 400);
   }
 
   const license = licRes.rows[0];
@@ -111,7 +119,11 @@ export async function POST(request: Request) {
       status: 'FAILED',
       message: `Banned license key: ${reason}`,
     });
-    return corsJson({ success: false, code: 'KEY_BANNED', message: 'License key is banned', ban_reason: reason }, 403);
+    return signedCorsJson(
+      app,
+      { success: false, code: 'KEY_BANNED', message: 'License key is banned', ban_reason: reason },
+      403
+    );
   }
 
   const maxUses = Math.max(1, Number(license.max_uses || 1));
@@ -125,7 +137,7 @@ export async function POST(request: Request) {
       status: 'FAILED',
       message: 'License key has reached max uses',
     });
-    return corsJson({ success: false, message: 'License key has already been used' }, 409);
+    return signedCorsJson(app, { success: false, message: 'License key has already been used' }, 409);
   }
 
   const existingUser = await query<{ id: number }>(
@@ -142,7 +154,7 @@ export async function POST(request: Request) {
       status: 'FAILED',
       message: 'Username already exists',
     });
-    return corsJson({ success: false, message: 'Username already exists' }, 409);
+    return signedCorsJson(app, { success: false, message: 'Username already exists' }, 409);
   }
 
   const claimRes = await query<{ id: number }>(
@@ -155,11 +167,15 @@ export async function POST(request: Request) {
     [cleanUser, license.id]
   );
   if (claimRes.rows.length === 0) {
-    return corsJson({ success: false, message: 'License key is no longer available' }, 409);
+    return signedCorsJson(
+      app,
+      { success: false, message: 'License key is no longer available' },
+      409
+    );
   }
 
   const passwordHash = await bcrypt.hash(password, 10);
-  const unit = license.duration_days === 0 ? 'lifetime' : (license.duration_unit || 'days');
+  const unit = license.duration_days === 0 ? 'lifetime' : license.duration_unit || 'days';
   const expiresAt = computeExpiryFromDuration(license.duration_days, unit);
 
   const insertUser = await query<UserRecord>(
@@ -206,13 +222,17 @@ export async function POST(request: Request) {
     color: 0x10b981,
     fields: [
       { name: 'Subscription', value: user.subscription, inline: true },
-      { name: 'Duration', value: unit === 'lifetime' ? 'Lifetime' : `${license.duration_days} ${unit}`, inline: true },
+      {
+        name: 'Duration',
+        value: unit === 'lifetime' ? 'Lifetime' : `${license.duration_days} ${unit}`,
+        inline: true,
+      },
       { name: 'IP', value: ip, inline: true },
     ],
   });
 
   const info = buildKeyAuthUserInfo(user, ip);
-  return corsJson({
+  return signedCorsJson(app, {
     success: true,
     message: 'Registered successfully',
     sessionid: session.session_id,

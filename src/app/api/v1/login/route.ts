@@ -8,8 +8,10 @@ import {
   isExpiredDate,
   logApiEvent,
   sendDiscordWebhookAsync,
+  signedCorsJson,
   upgradeOrCreateSession,
   validateClientApp,
+  verifyAppHash,
 } from '@/lib/api-v1';
 import { query } from '@/lib/db';
 import type { UserRecord } from '@/lib/types';
@@ -23,6 +25,7 @@ const loginSchema = z.object({
   username: z.string().min(1).max(64),
   password: z.string().min(1).max(128),
   device_id: z.string().max(255).optional().default(''),
+  hash: z.string().max(256).optional().default(''),
 });
 
 interface DbUserWithPassword extends UserRecord {
@@ -51,7 +54,7 @@ export async function POST(request: Request) {
     );
   }
 
-  const { app_id, app_secret, sessionid, username, password, device_id } = parsed.data;
+  const { app_id, app_secret, sessionid, username, password, device_id, hash } = parsed.data;
   const cleanUser = username.trim();
   const cleanDevice = device_id.trim();
 
@@ -59,6 +62,10 @@ export async function POST(request: Request) {
   if (check.error) return check.error;
 
   const app = check.app;
+
+  // Multi-hash verification against app_hashes
+  const hashError = await verifyAppHash(app, hash, 'LOGIN', ip, cleanUser, cleanDevice);
+  if (hashError) return hashError;
 
   const userRes = await query<DbUserWithPassword>(
     `SELECT id, app_id, username, password_hash, subscription, license_key, device_id, ip, expires_at, is_banned, ban_reason, last_login, created_at
@@ -78,7 +85,7 @@ export async function POST(request: Request) {
       status: 'FAILED',
       message: 'User not found',
     });
-    return corsJson({ success: false, message: 'Invalid username or password' }, 401);
+    return signedCorsJson(app, { success: false, message: 'Invalid username or password' }, 401);
   }
 
   const user = userRes.rows[0];
@@ -92,7 +99,11 @@ export async function POST(request: Request) {
       status: 'FAILED',
       message: 'Account uses license-only login',
     });
-    return corsJson({ success: false, message: 'Use license key login for this account' }, 400);
+    return signedCorsJson(
+      app,
+      { success: false, message: 'Use license key login for this account' },
+      400
+    );
   }
 
   const match = await bcrypt.compare(password, user.password_hash);
@@ -106,7 +117,7 @@ export async function POST(request: Request) {
       status: 'FAILED',
       message: 'Incorrect password',
     });
-    return corsJson({ success: false, message: 'Invalid username or password' }, 401);
+    return signedCorsJson(app, { success: false, message: 'Invalid username or password' }, 401);
   }
 
   if (user.is_banned) {
@@ -120,7 +131,11 @@ export async function POST(request: Request) {
       status: 'FAILED',
       message: `Banned user login: ${reason}`,
     });
-    return corsJson({ success: false, code: 'BANNED', message: 'Account banned', ban_reason: reason }, 403);
+    return signedCorsJson(
+      app,
+      { success: false, code: 'BANNED', message: 'Account banned', ban_reason: reason },
+      403
+    );
   }
 
   if (isExpiredDate(user.expires_at)) {
@@ -133,7 +148,7 @@ export async function POST(request: Request) {
       status: 'FAILED',
       message: 'Subscription expired',
     });
-    return corsJson({ success: false, code: 'EXPIRED', message: 'Subscription expired' }, 403);
+    return signedCorsJson(app, { success: false, code: 'EXPIRED', message: 'Subscription expired' }, 403);
   }
 
   let effectiveDeviceId = user.device_id;
@@ -149,7 +164,8 @@ export async function POST(request: Request) {
         status: 'FAILED',
         message: `Device ID missing or shorter than ${minLen} chars`,
       });
-      return corsJson(
+      return signedCorsJson(
+        app,
         { success: false, message: `Device ID / HWID is required (min ${minLen} characters)` },
         400
       );
@@ -172,7 +188,11 @@ export async function POST(request: Request) {
         status: 'FAILED',
         message: 'Device ID / HWID mismatch',
       });
-      return corsJson({ success: false, code: 'HWID_MISMATCH', message: 'Device ID / HWID mismatch' }, 403);
+      return signedCorsJson(
+        app,
+        { success: false, code: 'HWID_MISMATCH', message: 'Device ID / HWID mismatch' },
+        403
+      );
     } else {
       await query(`UPDATE users SET ip = $1, last_login = NOW() WHERE id = $2`, [ip, user.id]);
     }
@@ -209,7 +229,7 @@ export async function POST(request: Request) {
   });
 
   const info = buildKeyAuthUserInfo({ ...user, device_id: effectiveDeviceId, ip }, ip);
-  return corsJson({
+  return signedCorsJson(app, {
     success: true,
     message: 'Login successful',
     sessionid: session.session_id,

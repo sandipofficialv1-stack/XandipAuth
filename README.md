@@ -27,7 +27,7 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 
 ## Database Setup (Automatic)
 
-No Prisma migrations or CLI steps are required. Tables (`apps`, `licenses`, `users`, `logs`) and indexes are created automatically via `CREATE TABLE IF NOT EXISTS`:
+No Prisma migrations or CLI steps are required. All 13 tables (including `apps`, `app_hashes`, `subscriptions`, `licenses`, `users`, `sessions`, `app_variables`, `user_variables`, `files`, `webhooks`, `blacklists`, `logs`, and `audit_logs`) and indexes are created automatically via `CREATE TABLE IF NOT EXISTS`:
 
 1. Deploy the app to Vercel (or run `npm run dev` locally with `.env.local`).
 2. Click **Initialize Database** on the Admin Login page (or call `POST /api/setup`).
@@ -39,12 +39,13 @@ No Prisma migrations or CLI steps are required. Tables (`apps`, `licenses`, `use
 
 All endpoints accept JSON payloads and include CORS headers + `OPTIONS` preflight support.
 
-- `POST /api/v1/init` — `{ app_id, app_secret, version }`
-- `POST /api/v1/register` — `{ app_id, app_secret, username, password, license_key, device_id }`
-- `POST /api/v1/login` — `{ app_id, app_secret, username, password, device_id }`
-- `POST /api/v1/license` — `{ app_id, app_secret, license_key, device_id }`
+- `POST /api/v1/init` — `{ app_id, app_secret, version, hash? }`
+- `POST /api/v1/register` — `{ app_id, app_secret, sessionid?, username, password, license_key, device_id, hash? }`
+- `POST /api/v1/login` — `{ app_id, app_secret, sessionid?, username, password, device_id, hash? }`
+- `POST /api/v1/license` — `{ app_id, app_secret, sessionid?, license_key, device_id, hash? }`
+- `POST /api/v1/check` — `{ app_id, app_secret, sessionid }`
 
-Ready-to-copy client integration snippets for **Python**, **C# (.NET)**, **C++ (Windows WinHTTP)**, and **Android (Kotlin + OkHttp)** are generated live inside the **Integration** tab of the dashboard.
+Auth responses include `timestamp` (Unix ms) and an HMAC-SHA256 `signature` computed with `app_secret` over `${success}|${timestamp}|${sessionid}|${app_id}`. Ready-to-copy client SDKs for **Python**, **C# (.NET)**, **C++ (Windows WinHTTP)**, and **Hardened Android (Kotlin + OkHttp + Keystore)** — along with Android release R8/ProGuard, backup, and cleartext hardening configs — are generated live inside the **Integration** tab of the dashboard.
 
 ---
 

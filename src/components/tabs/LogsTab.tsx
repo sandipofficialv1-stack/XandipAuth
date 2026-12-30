@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { Loader2, Search, Trash2 } from 'lucide-react';
+import { Check, Loader2, Search, ShieldPlus, Trash2 } from 'lucide-react';
 import { apiFetch, formatRelativeTime } from '@/lib/client-api';
 import type { LogRecord } from '@/lib/types';
 import { Modal } from '@/components/Modal';
@@ -27,7 +27,17 @@ const ACTION_OPTIONS = [
   'CLIENT_LOG',
   'BANNED',
   'BLACKLISTED',
+  'INVALID_HASH',
 ];
+
+function extractInvalidHash(log: LogRecord): string | null {
+  if (log.action !== 'INVALID_HASH' || typeof log.message !== 'string') {
+    return null;
+  }
+  const match = log.message.trim().match(/^Invalid hash:\s*([a-f0-9:_-]+)$/i);
+  if (!match || !match[1]) return null;
+  return match[1].toLowerCase();
+}
 
 export function LogsTab({ appId, refreshSignal }: LogsTabProps) {
   const toast = useToast();
@@ -38,6 +48,8 @@ export function LogsTab({ appId, refreshSignal }: LogsTabProps) {
   const [search, setSearch] = useState('');
   const [clearModalOpen, setClearModalOpen] = useState(false);
   const [clearing, setClearing] = useState(false);
+  const [approvingHash, setApprovingHash] = useState<string | null>(null);
+  const [approvedHashes, setApprovedHashes] = useState<Record<string, boolean>>({});
 
   const loadLogs = useCallback(async () => {
     setLoading(true);
@@ -80,6 +92,37 @@ export function LogsTab({ appId, refreshSignal }: LogsTabProps) {
       }
     } finally {
       setClearing(false);
+    }
+  }
+
+  async function handleApproveHash(hashValue: string) {
+    setApprovingHash(hashValue);
+    try {
+      const res = await apiFetch<{ success?: boolean; message?: string }>(
+        `/api/admin/apps/${encodeURIComponent(appId)}/hashes`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            hash_value: hashValue,
+            label: 'Approved from API Logs',
+          }),
+        }
+      );
+      if (res.status === 409) {
+        setApprovedHashes((prev) => ({ ...prev, [hashValue]: true }));
+        toast.info('This hash is already in the Approved Hashes list.');
+        return;
+      }
+      if (!res.ok) {
+        toast.error(res.data.message || 'Failed to approve hash.');
+        return;
+      }
+      setApprovedHashes((prev) => ({ ...prev, [hashValue]: true }));
+      toast.success('Build hash whitelisted and added to Approved Hashes.');
+    } catch {
+      toast.error('Network error while approving hash.');
+    } finally {
+      setApprovingHash(null);
     }
   }
 
@@ -167,37 +210,69 @@ export function LogsTab({ appId, refreshSignal }: LogsTabProps) {
                   </td>
                 </tr>
               ) : (
-                logs.map((log) => (
-                  <tr key={log.id} className="transition-colors hover:bg-zinc-800/30">
-                    <td className="px-4 py-2.5 font-mono text-[11px] font-medium text-zinc-200">
-                      {log.action}
-                    </td>
-                    <td className="px-4 py-2.5 font-mono text-zinc-300">{log.username || '—'}</td>
-                    <td className="max-w-[140px] truncate px-4 py-2.5 font-mono text-zinc-400" title={log.device_id}>
-                      {log.device_id || '—'}
-                    </td>
-                    <td className="px-4 py-2.5 font-mono text-zinc-400 tabular-nums">
-                      {log.ip || '—'}
-                    </td>
-                    <td className="px-4 py-2.5">
-                      <span
-                        className={`inline-block rounded px-1.5 py-0.5 text-[11px] font-medium ${
-                          log.status === 'SUCCESS'
-                            ? 'bg-emerald-500/10 text-emerald-400'
-                            : 'bg-rose-500/10 text-rose-400'
-                        }`}
-                      >
-                        {log.status === 'SUCCESS' ? 'Success' : 'Failed'}
-                      </span>
-                    </td>
-                    <td className="max-w-[260px] truncate px-4 py-2.5 text-zinc-300" title={log.message}>
-                      {log.message}
-                    </td>
-                    <td className="px-4 py-2.5 text-right text-zinc-500 tabular-nums whitespace-nowrap">
-                      {formatRelativeTime(log.created_at)}
-                    </td>
-                  </tr>
-                ))
+                logs.map((log) => {
+                  const invalidHash = extractInvalidHash(log);
+                  const isApproved = invalidHash ? Boolean(approvedHashes[invalidHash]) : false;
+                  return (
+                    <tr key={log.id} className="transition-colors hover:bg-zinc-800/30">
+                      <td className="px-4 py-2.5 font-mono text-[11px] font-medium text-zinc-200">
+                        {log.action}
+                      </td>
+                      <td className="px-4 py-2.5 font-mono text-zinc-300">{log.username || '—'}</td>
+                      <td className="max-w-[140px] truncate px-4 py-2.5 font-mono text-zinc-400" title={log.device_id}>
+                        {log.device_id || '—'}
+                      </td>
+                      <td className="px-4 py-2.5 font-mono text-zinc-400 tabular-nums">
+                        {log.ip || '—'}
+                      </td>
+                      <td className="px-4 py-2.5">
+                        <span
+                          className={`inline-block rounded px-1.5 py-0.5 text-[11px] font-medium ${
+                            log.status === 'SUCCESS'
+                              ? 'bg-emerald-500/10 text-emerald-400'
+                              : 'bg-rose-500/10 text-rose-400'
+                          }`}
+                        >
+                          {log.status === 'SUCCESS' ? 'Success' : 'Failed'}
+                        </span>
+                      </td>
+                      <td className="max-w-[340px] px-4 py-2.5 text-zinc-300" title={log.message}>
+                        {invalidHash ? (
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="truncate font-mono text-[11px] text-rose-200">
+                              {invalidHash}
+                            </span>
+                            {isApproved ? (
+                              <span className="inline-flex shrink-0 items-center gap-1 rounded border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-300 whitespace-nowrap">
+                                <Check className="h-3 w-3" />
+                                <span>Approved</span>
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={approvingHash === invalidHash}
+                                onClick={() => void handleApproveHash(invalidHash)}
+                                className="inline-flex shrink-0 items-center gap-1 rounded border border-emerald-500/35 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-200 transition-colors hover:bg-emerald-500/25 disabled:opacity-50 whitespace-nowrap"
+                              >
+                                {approvingHash === invalidHash ? (
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                ) : (
+                                  <ShieldPlus className="h-3 w-3" />
+                                )}
+                                <span>Approve &amp; Add Hash</span>
+                              </button>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="block truncate">{log.message}</span>
+                        )}
+                      </td>
+                      <td className="px-4 py-2.5 text-right text-zinc-500 tabular-nums whitespace-nowrap">
+                        {formatRelativeTime(log.created_at)}
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
